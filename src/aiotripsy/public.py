@@ -1,0 +1,154 @@
+"""Calls that work without signing in, and uploading bytes to storage."""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+import aiohttp
+
+from ._http import check_id, raise_for_status, require_json, send
+from .const import API_URL, DEFAULT_TIMEOUT
+from .exceptions import TripsyAuthenticationError, TripsyResponseError, TripsyValidationError
+from .models import UploadTicket, User
+
+
+async def _public_request(
+    session: aiohttp.ClientSession,
+    method: str,
+    host: str,
+    path: str,
+    *,
+    json: Any = None,
+    timeout: float,
+    expect_json: bool = True,
+) -> Any:
+    request = session.request(
+        method, f"{host.rstrip('/')}{path}", json=json, headers={"Accept": "application/json"}
+    )
+    status, body = await send(request, timeout, path)
+    if status == 401:
+        raise TripsyAuthenticationError(f"Tripsy refused {path}")
+    raise_for_status(status, body, path)
+    return require_json(body, status, path) if expect_json else None
+
+
+async def async_signup(
+    session: aiohttp.ClientSession,
+    username: str,
+    password: str,
+    *,
+    email: str | None = None,
+    name: str | None = None,
+    photo_url: str | None = None,
+    host: str = API_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> User:
+    """Create a Tripsy account. ``email`` defaults to ``username``.
+
+    Raises ``TripsyValidationError`` if the username or email is taken.
+    """
+    body = {"username": username, "password": password}
+    optional = {"email": email, "name": name, "photo_url": photo_url}
+    body.update({key: value for key, value in optional.items() if value is not None})
+    data = await _public_request(session, "POST", host, "/v1/signup", json=body, timeout=timeout)
+    if not isinstance(data, dict):
+        raise TripsyResponseError("Unexpected response shape for /v1/signup")
+    return User.from_dict(data)
+
+
+async def async_request_password_reset(
+    session: aiohttp.ClientSession,
+    email: str,
+    *,
+    host: str = API_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Ask Tripsy to email a password-reset link."""
+    await _public_request(
+        session, "POST", host, "/auth/password/reset/", json={"email": email}, timeout=timeout
+    )
+
+
+async def async_confirm_password_reset(
+    session: aiohttp.ClientSession,
+    uid: str,
+    token: str,
+    new_password: str,
+    *,
+    host: str = API_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Set a new password using the ``uid`` and ``token`` from the reset email."""
+    body = {
+        "uid": uid,
+        "token": token,
+        "new_password1": new_password,
+        "new_password2": new_password,
+    }
+    await _public_request(
+        session, "POST", host, "/auth/password/reset/confirm/", json=body, timeout=timeout
+    )
+
+
+async def async_verify_email(
+    session: aiohttp.ClientSession,
+    verification_hash: str,
+    *,
+    host: str = API_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Confirm an extra email address with the hash from its verification link.
+
+    Raises ``TripsyValidationError`` if the hash is invalid.
+    """
+    path = f"/v1/emails/{quote(verification_hash, safe='')}/verify"
+    try:
+        await _public_request(session, "GET", host, path, timeout=timeout, expect_json=False)
+    except TripsyAuthenticationError as err:
+        raise TripsyValidationError("Invalid email verification link", 401) from err
+
+
+async def async_prepare_public_upload(
+    session: aiohttp.ClientSession,
+    *,
+    purpose: str,
+    filename: str,
+    content_type: str,
+    content_length: int | None = None,
+    trip_id: int | None = None,
+    host: str = API_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> UploadTicket:
+    """Get an upload URL for a profile photo or trip cover without signing in.
+
+    ``purpose`` is ``profile_photo`` or ``trip_cover``. Save the ticket's
+    ``public_url`` as ``photo_url`` or ``cover_image_url`` afterwards.
+    """
+    body: dict[str, Any] = {"purpose": purpose, "filename": filename, "content_type": content_type}
+    if content_length is not None:
+        body["content_length"] = content_length
+    if trip_id is not None:
+        body.update({"parent_type": "trip", "parent_id": check_id(trip_id)})
+    data = await _public_request(
+        session, "POST", host, "/v1/storage/uploads", json=body, timeout=timeout
+    )
+    if not isinstance(data, dict):
+        raise TripsyResponseError("Unexpected response shape for /v1/storage/uploads")
+    return UploadTicket.from_dict(data)
+
+
+async def async_upload_to_storage(
+    session: aiohttp.ClientSession,
+    ticket: UploadTicket,
+    data: bytes,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> None:
+    """Send file bytes to the ticket's storage URL with exactly its headers.
+
+    No Tripsy credentials are sent: the URL itself authorizes the upload.
+    """
+    request = session.request(ticket.method, ticket.upload_url, data=data, headers=ticket.headers)
+    status, body = await send(request, timeout, "storage upload")
+    raise_for_status(status, body, "storage upload")

@@ -3,8 +3,21 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
-from aiotripsy.models import Activity, Hosting, Transportation, Trip, User
+from aiotripsy.models import (
+    Activity,
+    BookingEmail,
+    Collaborator,
+    CollaboratorPermissions,
+    Document,
+    Favorite,
+    Hosting,
+    Transportation,
+    Trip,
+    User,
+    UserSummary,
+)
 
+from . import payloads
 from .conftest import load_fixture
 
 
@@ -138,3 +151,76 @@ def test_activity_local_times_use_its_timezone() -> None:
     assert activity.starts_local.hour == 11  # 09:00Z is 11:00 in Rome (CEST)
     assert activity.ends_local is not None
     assert activity.ends_local.hour == 13
+
+
+# --- full API surface ---------------------------------------------------------
+
+
+def test_owner_object_parses_to_user_summary() -> None:
+    stay = Hosting.from_dict(payloads.HOSTING)
+
+    assert stay.owner == UserSummary(id=1, name="Test User", email="test@example.com")
+    assert stay.price == 1200
+    assert stay.currency == "EUR"
+    assert stay.created_at == datetime(2026, 3, 17, 14, 30, tzinfo=UTC)
+
+
+def test_owner_given_as_a_bare_id_still_parses() -> None:
+    leg = Transportation.from_dict({"id": 1, "owner": 7})
+    document = Document.from_dict(payloads.TRIP_DOCUMENT)
+
+    assert leg.owner == UserSummary(id=7)
+    assert document.owner == UserSummary(id=1)
+
+
+def test_profile_parses_preferences_and_subscription() -> None:
+    user = User.from_dict(payloads.PROFILE)
+
+    assert user.is_premium is False
+    assert user.language == "en"
+    assert user.last_activity_date == datetime(2026, 3, 17, 14, 30, tzinfo=UTC)
+    assert user.calendar_trips_all_day is True
+    assert user.notifications_flights_general_enabled is True
+
+
+def test_collaborator_permissions_default_to_no_access() -> None:
+    collaborator = Collaborator.from_dict({"id": 3, "joined": False})
+
+    assert collaborator.permissions == CollaboratorPermissions()
+    assert collaborator.permissions.can_edit is False
+    assert collaborator.joined is False
+
+
+def test_pending_favorite_keeps_inviter() -> None:
+    favorite = Favorite.from_dict(
+        {**payloads.FAVORITE, "pending": True, "inviter": {"id": 9, "name": "Inviter"}}
+    )
+
+    assert favorite.pending is True
+    assert favorite.inviter == UserSummary(id=9, name="Inviter")
+
+
+def test_document_parents_accept_ids_or_objects() -> None:
+    document = Document.from_dict(
+        {**payloads.TRIP_DOCUMENT, "activities": [{"id": 202, "name": "Tour"}], "hostings": [101]}
+    )
+
+    assert document.activity_ids == [202]
+    assert document.hosting_ids == [101]
+    assert document.transportation_ids == []
+
+
+def test_email_detail_includes_attachments() -> None:
+    email = BookingEmail.from_dict(payloads.EMAIL_DETAIL)
+
+    assert email.attachments[0].mail_content_type == "application/pdf"
+    assert email.attachments[0].binary is True
+    assert email.date == datetime(2026, 3, 17, 9, 30, tzinfo=UTC)
+
+
+def test_trip_parses_full_detail() -> None:
+    trip = Trip.from_dict(payloads.TRIP)
+
+    assert trip.internal_identifier == "trip_42_local"
+    assert trip.cover_gradient == 3
+    assert trip.collaborators == 2

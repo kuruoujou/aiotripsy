@@ -1,11 +1,6 @@
 # aiotripsy
 
-Async Python client for the [Tripsy](https://tripsy.app) public API, built for the
-Tripsy Home Assistant integration.
-
-It is read-only and covers what a home-automation client needs: the current user,
-trips, transportations (flights, trains, cars), hostings (stays) and activities, with
-incremental sync via `updatedSince`.
+Async Python client for the [Tripsy](https://tripsy.app) public API. It covers every documented route: trips, flights and other legs, stays, activities, expenses, collaborators and guests, custom categories, documents and uploads, booking emails, the email inbox, and account management.
 
 > Unofficial. Not affiliated with or endorsed by Tripsy.
 
@@ -22,22 +17,68 @@ import aiohttp
 from aiotripsy import TokenAuth, TripsyClient, async_login
 
 async with aiohttp.ClientSession() as session:
-    token = await async_login(
-        session, "you@example.com", "password"
-    )  # store the token, not the password
+    token = await async_login(session, "you@example.com", "password")  # store the token
     client = TripsyClient(TokenAuth(session, token))
 
-    me = await client.async_get_me()
     for trip in await client.async_get_trips():
         print(trip.name, trip.dates)
-        for leg in await client.async_get_transportations(trip.id):
+        for leg in await client.async_get_transportations(trip.id, transportation_type="airplane"):
             print(" ", leg.transport_number, leg.departure_local, leg.departure_gate)
 ```
 
+### Writing
+
+Create and update methods take a dict of the fields to set. Each resource has a `TypedDict` of its writable fields (`TripFields`, `ActivityFields` and so on) so editors and type checkers can help. `date` and `datetime` values are converted for you, and naive datetimes are treated as UTC.
+
+```python
+from datetime import date, datetime, UTC
+
+trip = await client.async_create_trip(
+    {"name": "Italy", "starts_at": date(2026, 6, 1), "ends_at": date(2026, 6, 15)}
+)
+await client.async_create_activity(
+    trip.id,
+    {
+        "name": "Colosseum Tour",
+        "activity_type": "tour",
+        "starts_at": datetime(2026, 6, 3, 9, tzinfo=UTC),
+        "timezone": "Europe/Rome",
+    },
+)
+await client.async_update_trip(trip.id, {"description": "Summer vacation"})
+await client.async_move_activity(trip.id, activity_id, to_trip_id=other_trip.id)
+```
+
+Updates use `PATCH`, so only the fields you pass change. Create methods return `None` when Tripsy reports a duplicate `internal_identifier` (or category slug) instead of creating a second copy.
+
+### Documents and booking emails
+
+Documents and booking emails belong to a trip or to one item in it. Address an item with exactly one of `activity_id`, `hosting_id` or `transportation_id`:
+
+```python
+docs = await client.async_get_documents(trip.id)  # whole trip
+docs = await client.async_get_documents(trip.id, hosting_id=101)  # one stay
+
+document = await client.async_upload_document(
+    trip.id,
+    pdf_bytes,
+    filename="booking.pdf",
+    content_type="application/pdf",
+    title="Hotel confirmation",
+    hosting_id=101,
+)
+link = await client.async_get_document_download(document.id)  # short-lived URL
+```
+
+`async_upload_document` prepares the upload, sends the bytes to storage, then attaches the file. Your Tripsy token is never sent to the storage server. Reading or changing documents needs a Tripsy Pro trip owner.
+
+### Without signing in
+
+`async_login`, `async_signup`, `async_request_password_reset`, `async_confirm_password_reset`, `async_verify_email`, `async_prepare_public_upload` (profile photos and trip covers) and `async_register_client` (OAuth) take an `aiohttp` session and need no token.
+
 ### OAuth
 
-For OAuth 2 (Authorization Code + PKCE against `https://my.tripsy.app`), subclass
-`AbstractAuth` and return a fresh access token. The `Bearer` scheme is used automatically:
+Tripsy's authorization server at `https://my.tripsy.app` supports Authorization Code with PKCE and open client registration. Register a public client with `async_register_client`, run the flow with your OAuth library, then subclass `AbstractAuth` to supply access tokens. The `Bearer` scheme is used automatically:
 
 ```python
 from aiotripsy import AbstractAuth
@@ -51,43 +92,66 @@ class MyOAuth(AbstractAuth):
 
 ### Incremental sync
 
-Every list method takes `updated_since`. Tripsy subtracts two days from it server-side,
-so results overlap with earlier polls: merge them by `id`. Deletions are fetched
-separately:
+List methods for trips, items, documents and booking emails take `updated_since`. Tripsy subtracts two days from it server-side, so results overlap with earlier polls: merge them by `id`. Deletions are fetched separately:
 
 ```python
 changed = await client.async_get_transportations(trip_id, updated_since=last_poll)
 deleted = await client.async_get_deleted_transportation_ids(trip_id, updated_since=last_poll)
 ```
 
+## Coverage
+
+| Area | Methods |
+| --- | --- |
+| Account | `async_get_me`, `async_update_me`, `async_get_auth_user`, `async_update_auth_user`, `async_change_password`, `async_logout` |
+| Extra email addresses | `async_get_emails`, `async_add_email`, `async_delete_email` |
+| Email inbox | `async_get_automation_emails`, `async_get_automation_email`, `async_update_automation_email`, `async_delete_automation_email` |
+| Trips | `async_get_trips`, `async_get_deleted_trip_ids`, `async_get_trip`, `async_create_trip`, `async_update_trip`, `async_delete_trip` |
+| Legs, stays, activities | `async_get_<items>`, `async_get_deleted_<item>_ids`, `async_get_<item>`, `async_create_<item>`, `async_update_<item>`, `async_move_<item>`, `async_delete_<item>` |
+| Expenses | `async_get_expenses`, `async_get_expense`, `async_create_expense`, `async_update_expense`, `async_delete_expense` |
+| Collaborators and guests | `async_get_collaborators`, `async_update_collaborator_permissions`, `async_remove_collaborator`, `async_get_favorites`, `async_invite_guest` |
+| Categories | `async_get_categories`, `async_get_category`, `async_create_category`, `async_update_category`, `async_delete_category` |
+| Documents | `async_get_documents`, `async_get_deleted_document_ids`, `async_get_document`, `async_get_document_download`, `async_attach_document`, `async_upload_document`, `async_update_document`, `async_move_document`, `async_delete_document` |
+| Booking emails | `async_get_booking_emails`, `async_get_deleted_booking_email_ids`, `async_get_booking_email` |
+| Storage | `async_prepare_upload`, `async_upload_to_storage` |
+
+Not wrapped, on purpose:
+
+- **Aliases and legacy routes:**
+  - `POST /v1/auth`, an alias of `POST /auth`
+  - `POST /auth/login/`, an older login that returns the same token
+  - `GET /v1/trip/{id}/collaborator/{user_id}`, which returns the whole member list
+  - the per-parent document title updates, which `async_update_document` supersedes
+- **`PUT`.** Updates use `PATCH`, which covers the same fields.
+- **v1 list reads.** `GET /v1/trips` and the v1 item lists are superseded by the paginated v2 routes. Booking emails come from the dedicated email routes.
+- **Field filtering (`fields=`).** Models already tolerate missing fields.
+
 ## Errors
 
 | Exception | Meaning |
 | --- | --- |
 | `TripsyAuthenticationError` | Token or credentials rejected (HTTP 401, or a failed login) |
-| `TripsyConnectionError` | Network failure, timeout, or HTTP 5xx; usually transient |
-| `TripsyResponseError` | Other 4xx, unexpected shape, or non-JSON; has `.status` |
+| `TripsyConnectionError` | Network failure, timeout or HTTP 5xx; usually transient |
+| `TripsyValidationError` | Tripsy rejected the data (HTTP 400); `.errors` holds its field errors |
+| `TripsyForbiddenError` | Not allowed (HTTP 403), including documents without Tripsy Pro |
+| `TripsyNotFoundError` | Missing, deleted or not yours (HTTP 404) |
+| `TripsyResponseError` | Any other 4xx, an unexpected shape or a non-JSON body; has `.status` |
 
-All inherit from `TripsyError`.
+The validation, forbidden and not-found errors are subclasses of `TripsyResponseError`. Everything inherits from `TripsyError`. Passing an ID that isn't an integer raises `ValueError` before any request is sent.
 
 ## Times
 
-Timestamps are parsed as timezone-aware UTC `datetime`s. Each model also exposes local
-times (`departure_local`, `arrival_local`, `starts_local`, `ends_local`) converted with the
-item's own IANA timezone, falling back to UTC if the zone is missing or unknown. Trip
-dates are plain `date`s; `Trip.dates` is `None` for undated trips.
+Timestamps are parsed as timezone-aware UTC `datetime`s. Legs, stays and activities also expose local times (`departure_local`, `arrival_local`, `starts_local`, `ends_local`) in the item's own IANA time zone, falling back to UTC if the zone is missing or unknown. Trip dates are plain `date`s, and `Trip.dates` is `None` for undated trips.
 
 ## Development
 
 ```bash
 uv sync
 uv run pytest --cov
-uv run ruff check . && uv run mypy
+uv run ruff check . && uv run mypy src tests
 ```
 
-Tests run against a local fake Tripsy server (`tests/conftest.py`) using fixtures derived
-from the examples in Tripsy's API docs. Real API responses must be scrubbed of personal
-data before being added as fixtures.
+Tests run against a local fake Tripsy server (`tests/conftest.py`) with response bodies taken from the examples in Tripsy's API docs (`tests/payloads.py`). Scrub any real API response of personal data before adding it as a fixture.
 
 ## License
 

@@ -31,6 +31,7 @@ class RecordedRequest:
     query: dict[str, str]
     headers: dict[str, str]
     json: Any
+    body: bytes
 
 
 @dataclass
@@ -68,10 +69,16 @@ class FakeTripsy:
 
     async def handle(self, request: web.Request) -> web.Response:
         """Serve a registered response, or 599 so unmatched calls fail loudly."""
-        payload = await request.json() if request.can_read_body else None
+        body = await request.read()
+        try:
+            payload = json.loads(body) if body else None
+        except ValueError:
+            payload = None
         query = dict(request.query)
         self.requests.append(
-            RecordedRequest(request.method, request.path, query, dict(request.headers), payload)
+            RecordedRequest(
+                request.method, request.path, query, dict(request.headers), payload, body
+            )
         )
         route = self._routes.get((request.method, request.path, frozenset(query.items())))
         if route is None:
