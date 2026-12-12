@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .auth import AbstractAuth, TokenAuth, async_login
+from .auth import AbstractAuth, TokenAuth
 from .client import TripsyClient
 from .const import (
     API_URL,
@@ -59,6 +59,7 @@ from .models import (
 from .oauth import async_register_client
 from .public import (
     async_confirm_password_reset,
+    async_login,
     async_prepare_public_upload,
     async_request_password_reset,
     async_signup,

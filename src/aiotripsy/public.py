@@ -9,7 +9,12 @@ import aiohttp
 
 from ._http import check_id, raise_for_status, require_json, send
 from .const import API_URL, DEFAULT_TIMEOUT
-from .exceptions import TripsyAuthenticationError, TripsyResponseError, TripsyValidationError
+from .exceptions import (
+    TripsyAuthenticationError,
+    TripsyForbiddenError,
+    TripsyResponseError,
+    TripsyValidationError,
+)
 from .models import UploadTicket, User
 
 
@@ -31,6 +36,30 @@ async def _public_request(
         raise TripsyAuthenticationError(f"Tripsy refused {path}")
     raise_for_status(status, body, path)
     return require_json(body, status, path) if expect_json else None
+
+
+async def async_login(
+    session: aiohttp.ClientSession,
+    username: str,
+    password: str,
+    *,
+    host: str = API_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> str:
+    """Exchange an email or username and password for a Tripsy API token.
+
+    The password is sent once and not kept. Store the returned token instead.
+    """
+    body = {"username": username, "password": password}
+    try:
+        data = await _public_request(session, "POST", host, "/auth", json=body, timeout=timeout)
+    except (TripsyValidationError, TripsyForbiddenError) as err:
+        # Tripsy answers wrong credentials with 400.
+        raise TripsyAuthenticationError("Tripsy rejected the credentials") from err
+    token = data.get("token") if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token:
+        raise TripsyResponseError("Login response did not contain a token")
+    return token
 
 
 async def async_signup(
