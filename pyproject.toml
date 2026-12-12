@@ -1,0 +1,67 @@
+[project]
+name = "aiotripsy"
+version = "0.1.0"
+description = "Async Python client for the Tripsy travel planner public API"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Spencer Julian", email = "hellothere@spencerjulian.com" }
+]
+requires-python = ">=3.13"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = [
+    "aiohttp>=3.10",
+    "mashumaro>=3.13",
+]
+
+[project.urls]
+Homepage = "https://github.com/kuruoujou/aiotripsy"
+Issues = "https://github.com/kuruoujou/aiotripsy/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "pytest-cov>=6.0",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "--strict-markers"
+
+[tool.coverage.run]
+source = ["aiotripsy"]
+branch = true
+
+[tool.mypy]
+strict = true
+packages = ["aiotripsy"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF", "PT", "D"]
+# ASYNC109: a per-call timeout argument is part of this library's public API.
+ignore = ["D203", "D213", "ASYNC109"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]

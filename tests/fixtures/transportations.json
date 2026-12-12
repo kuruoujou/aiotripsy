@@ -1,0 +1,36 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 303,
+      "owner": {"id": 1, "name": "Test User", "email": "test@example.com", "photo_url": null},
+      "internal_identifier": "transport_303_local",
+      "trip": 42,
+      "hidden": false,
+      "name": "Flight to Rome",
+      "transportation_type": "airplane",
+      "departure_description": "JFK",
+      "departure_at": "2026-05-31T22:30:00Z",
+      "departure_timezone": "America/New_York",
+      "arrival_description": "FCO",
+      "arrival_at": "2026-06-01T10:30:00Z",
+      "arrival_timezone": "Europe/Rome",
+      "company": "ITA Airways",
+      "seat_number": "12A",
+      "seat_class": "economy",
+      "transport_number": "AZ609",
+      "actual_transport_number": null,
+      "departure_terminal": "4",
+      "departure_gate": "B22",
+      "arrival_terminal": "3",
+      "departure_apple_maps_id": null,
+      "arrival_apple_maps_id": null,
+      "price": 890,
+      "currency": "USD",
+      "created_at": "2026-03-17T14:30:00Z",
+      "updated_at": "2026-03-17T14:30:00Z"
+    }
+  ]
+}

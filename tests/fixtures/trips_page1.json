@@ -1,0 +1,24 @@
+{
+  "count": 2,
+  "next": "https://api.tripsy.app/v2/trips?page=2",
+  "previous": null,
+  "results": [
+    {
+      "id": 42,
+      "internal_identifier": "trip_42_local",
+      "name": "Italy",
+      "timezone": "Europe/Rome",
+      "hidden": false,
+      "description": "Summer vacation",
+      "starts_at": "2026-06-01",
+      "ends_at": "2026-06-15",
+      "cover_gradient": 3,
+      "cover_image_url": null,
+      "owner": 1,
+      "collaborators": 2,
+      "has_dates": true,
+      "number_of_days": 0,
+      "guests": []
+    }
+  ]
+}

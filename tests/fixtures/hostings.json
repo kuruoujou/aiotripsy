@@ -1,0 +1,32 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 101,
+      "owner": {"id": 1, "name": "Test User", "email": "test@example.com", "photo_url": null},
+      "internal_identifier": "hosting_101_local",
+      "trip": 42,
+      "hidden": false,
+      "starts_at": "2026-06-01T14:00:00Z",
+      "ends_at": "2026-06-05T11:00:00Z",
+      "timezone": "Europe/Rome",
+      "name": "Hotel Eden",
+      "description": "",
+      "address": "Via Ludovisi 49, Rome, Italy",
+      "longitude": 12.4896,
+      "latitude": 41.9054,
+      "phone": "+39 06 478121",
+      "room_type": "Deluxe",
+      "room_number": "402",
+      "website": "https://example.com/hotel",
+      "notes": "",
+      "provider_reservation_code": "ABC123",
+      "price": 1200,
+      "currency": "EUR",
+      "created_at": "2026-03-17T14:30:00Z",
+      "updated_at": "2026-03-17T14:30:00Z"
+    }
+  ]
+}
