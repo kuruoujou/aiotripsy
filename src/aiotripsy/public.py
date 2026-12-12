@@ -7,10 +7,11 @@ from urllib.parse import quote
 
 import aiohttp
 
-from ._http import check_id, raise_for_status, require_json, send
+from ._http import check_id, describe, parse_model, raise_for_status, require_json, send
 from .const import API_URL, DEFAULT_TIMEOUT
 from .exceptions import (
     TripsyAuthenticationError,
+    TripsyConnectionError,
     TripsyForbiddenError,
     TripsyResponseError,
     TripsyValidationError,
@@ -31,11 +32,12 @@ async def _public_request(
     request = session.request(
         method, f"{host.rstrip('/')}{path}", json=json, headers={"Accept": "application/json"}
     )
-    status, body = await send(request, timeout, path)
+    context = f"{method} {path}"
+    status, body = await send(request, timeout, context)
     if status == 401:
-        raise TripsyAuthenticationError(f"Tripsy refused {path}")
-    raise_for_status(status, body, path)
-    return require_json(body, status, path) if expect_json else None
+        raise TripsyAuthenticationError(f"{context}: Tripsy refused the request")
+    raise_for_status(status, body, context)
+    return require_json(body, status, context) if expect_json else None
 
 
 async def async_login(
@@ -81,9 +83,7 @@ async def async_signup(
     optional = {"email": email, "name": name, "photo_url": photo_url}
     body.update({key: value for key, value in optional.items() if value is not None})
     data = await _public_request(session, "POST", host, "/v1/signup", json=body, timeout=timeout)
-    if not isinstance(data, dict):
-        raise TripsyResponseError("Unexpected response shape for /v1/signup")
-    return User.from_dict(data)
+    return parse_model(User, data, "/v1/signup")
 
 
 async def async_request_password_reset(
@@ -162,9 +162,7 @@ async def async_prepare_public_upload(
     data = await _public_request(
         session, "POST", host, "/v1/storage/uploads", json=body, timeout=timeout
     )
-    if not isinstance(data, dict):
-        raise TripsyResponseError("Unexpected response shape for /v1/storage/uploads")
-    return UploadTicket.from_dict(data)
+    return parse_model(UploadTicket, data, "/v1/storage/uploads")
 
 
 async def async_upload_to_storage(
@@ -177,7 +175,18 @@ async def async_upload_to_storage(
     """Send file bytes to the ticket's storage URL with exactly its headers.
 
     No Tripsy credentials are sent: the URL itself authorizes the upload.
+    Redirects are not followed, so the bytes only go where the ticket says.
+    Failures raise ``TripsyConnectionError`` (5xx or network) or a plain
+    ``TripsyResponseError``, never Tripsy's permission or validation errors.
     """
-    request = session.request(ticket.method, ticket.upload_url, data=data, headers=ticket.headers)
+    method = ticket.method.upper()
+    if method not in ("PUT", "POST"):
+        raise TripsyResponseError(f"Storage upload ticket has unsupported method {method!r}")
+    request = session.request(
+        method, ticket.upload_url, data=data, headers=ticket.headers, allow_redirects=False
+    )
     status, body = await send(request, timeout, "storage upload")
-    raise_for_status(status, body, "storage upload")
+    if status >= 500:
+        raise TripsyConnectionError(f"storage upload: HTTP {status}{describe(body)}", status)
+    if status >= 300:
+        raise TripsyResponseError(f"storage upload: HTTP {status}{describe(body)}", status, body)

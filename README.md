@@ -131,13 +131,17 @@ Not wrapped, on purpose:
 | Exception | Meaning |
 | --- | --- |
 | `TripsyAuthenticationError` | Token or credentials rejected (HTTP 401, or a failed login) |
-| `TripsyConnectionError` | Network failure, timeout or HTTP 5xx; usually transient |
+| `TripsyConnectionError` | Network failure, timeout or HTTP 5xx; usually transient. `.status` is set for 5xx |
 | `TripsyValidationError` | Tripsy rejected the data (HTTP 400); `.errors` holds its field errors |
 | `TripsyForbiddenError` | Not allowed (HTTP 403), including documents without Tripsy Pro |
 | `TripsyNotFoundError` | Missing, deleted or not yours (HTTP 404) |
-| `TripsyResponseError` | Any other 4xx, an unexpected shape or a non-JSON body; has `.status` |
+| `TripsyResponseError` | Any other error status, a failed storage upload, or a response that couldn't be parsed |
 
-The validation, forbidden and not-found errors are subclasses of `TripsyResponseError`. Everything inherits from `TripsyError`. Passing an ID that isn't an integer raises `ValueError` before any request is sent.
+The validation, forbidden and not-found errors are subclasses of `TripsyResponseError`, and everything inherits from `TripsyError`. Response errors carry `.status` and the parsed `.body`; for a 403, `body["detail"]` says whether the problem is membership or a missing Pro subscription. Messages name the request, such as `GET /v1/me: HTTP 404 ('Not found.')`, and quote at most 200 characters of Tripsy's explanation.
+
+A malformed response raises `TripsyResponseError` rather than being skipped or crashing the parser. Passing an ID that isn't an integer raises `ValueError`, and passing a `datetime` for a trip's `starts_at` or `ends_at` raises `TypeError`; both happen before any request is sent.
+
+Signed URLs and upload tokens (`DocumentDownload.download_url`, `Document.temp_read_url`, `UploadTicket.upload_url` and `upload_token`) are left out of model `repr`s so they don't end up in logs. `dataclasses.asdict()` still includes them.
 
 ## Times
 
@@ -148,7 +152,7 @@ Timestamps are parsed as timezone-aware UTC `datetime`s. Legs, stays and activit
 ```bash
 uv sync
 uv run pytest --cov
-uv run ruff check . && uv run mypy src tests
+uv run ruff check . && uv run mypy
 ```
 
 Tests run against a local fake Tripsy server (`tests/conftest.py`) with response bodies taken from the examples in Tripsy's API docs (`tests/payloads.py`). Scrub any real API response of personal data before adding it as a fixture.

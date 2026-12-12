@@ -59,6 +59,25 @@ TRIP: dict[str, Any] = {
     "number_of_days": 0,
 }
 
+TRIP_UNDATED: dict[str, Any] = {
+    "id": 43,
+    "internal_identifier": "trip_43_local",
+    "name": "Someday Japan",
+    "timezone": None,
+    "hidden": False,
+    "description": "",
+    # Stored dates are meaningless when has_dates is false.
+    "starts_at": "2026-01-01",
+    "ends_at": "2026-01-01",
+    "cover_gradient": 1,
+    "owner": 1,
+    "collaborators": 1,
+    "has_dates": False,
+    "number_of_days": 7,
+    "guests": [],
+    "some_future_field": {"nested": True},  # unknown fields must be ignored
+}
+
 HOSTING: dict[str, Any] = {
     "id": 101,
     "owner": OWNER,

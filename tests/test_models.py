@@ -6,23 +6,26 @@ from zoneinfo import ZoneInfo
 from aiotripsy.models import (
     Activity,
     BookingEmail,
+    Category,
     Collaborator,
     CollaboratorPermissions,
     Document,
+    DocumentDownload,
+    Expense,
     Favorite,
     Hosting,
     Transportation,
     Trip,
+    UploadTicket,
     User,
     UserSummary,
 )
 
 from . import payloads
-from .conftest import load_fixture
 
 
 def test_user_parses_identity_fields() -> None:
-    user = User.from_dict(load_fixture("me.json"))
+    user = User.from_dict(payloads.PROFILE)
 
     assert user.id == 1
     assert user.name == "Test User"
@@ -31,7 +34,7 @@ def test_user_parses_identity_fields() -> None:
 
 
 def test_trip_parses_dates_and_timezone() -> None:
-    trip = Trip.from_dict(load_fixture("trips_page1.json")["results"][0])
+    trip = Trip.from_dict(payloads.TRIP)
 
     assert trip.id == 42
     assert trip.name == "Italy"
@@ -41,14 +44,14 @@ def test_trip_parses_dates_and_timezone() -> None:
 
 def test_trip_without_dates_ignores_stored_dates() -> None:
     # The API docs say has_dates=false is authoritative over starts_at/ends_at.
-    trip = Trip.from_dict(load_fixture("trips_page2.json")["results"][0])
+    trip = Trip.from_dict(payloads.TRIP_UNDATED)
 
     assert trip.has_dates is False
     assert trip.dates is None
 
 
 def test_unknown_fields_are_ignored() -> None:
-    trip = Trip.from_dict(load_fixture("trips_page2.json")["results"][0])
+    trip = Trip.from_dict(payloads.TRIP_UNDATED)
 
     assert trip.id == 43
 
@@ -62,7 +65,7 @@ def test_minimal_payload_parses_with_defaults() -> None:
 
 
 def test_transportation_times_are_utc_aware() -> None:
-    leg = Transportation.from_dict(load_fixture("transportations.json")["results"][0])
+    leg = Transportation.from_dict(payloads.TRANSPORTATION)
 
     assert leg.departure_at == datetime(2026, 5, 31, 22, 30, tzinfo=UTC)
     assert leg.arrival_at == datetime(2026, 6, 1, 10, 30, tzinfo=UTC)
@@ -72,7 +75,7 @@ def test_transportation_times_are_utc_aware() -> None:
 
 
 def test_transportation_local_times_use_endpoint_timezones() -> None:
-    leg = Transportation.from_dict(load_fixture("transportations.json")["results"][0])
+    leg = Transportation.from_dict(payloads.TRANSPORTATION)
 
     assert leg.departure_local == datetime(2026, 5, 31, 18, 30, tzinfo=ZoneInfo("America/New_York"))
     assert leg.departure_local is not None
@@ -82,7 +85,7 @@ def test_transportation_local_times_use_endpoint_timezones() -> None:
 
 
 def test_transportation_is_flight() -> None:
-    leg = Transportation.from_dict(load_fixture("transportations.json")["results"][0])
+    leg = Transportation.from_dict(payloads.TRANSPORTATION)
 
     assert leg.is_flight is True
     assert Transportation.from_dict({"id": 1, "transportation_type": "train"}).is_flight is False
@@ -103,7 +106,7 @@ def test_invalid_timezone_falls_back_to_utc() -> None:
 
 
 def test_hosting_parses_stay_details() -> None:
-    stay = Hosting.from_dict(load_fixture("hostings.json")["results"][0])
+    stay = Hosting.from_dict(payloads.HOSTING)
 
     assert stay.trip == 42
     assert stay.starts_at == datetime(2026, 6, 1, 14, 0, tzinfo=UTC)
@@ -115,7 +118,7 @@ def test_hosting_parses_stay_details() -> None:
 
 
 def test_activity_parses_checked_and_all_day() -> None:
-    activity = Activity.from_dict(load_fixture("activities.json")["results"][0])
+    activity = Activity.from_dict(payloads.ACTIVITY)
 
     assert activity.name == "Colosseum Tour"
     assert activity.activity_type == "tour"
@@ -145,7 +148,7 @@ def test_missing_timezone_localizes_to_utc() -> None:
 
 
 def test_activity_local_times_use_its_timezone() -> None:
-    activity = Activity.from_dict(load_fixture("activities.json")["results"][0])
+    activity = Activity.from_dict(payloads.ACTIVITY)
 
     assert activity.starts_local is not None
     assert activity.starts_local.hour == 11  # 09:00Z is 11:00 in Rome (CEST)
@@ -223,4 +226,40 @@ def test_trip_parses_full_detail() -> None:
 
     assert trip.internal_identifier == "trip_42_local"
     assert trip.cover_gradient == 3
-    assert trip.collaborators == 2
+    assert trip.collaborators_count == 2
+
+
+def test_empty_timestamps_read_as_missing() -> None:
+    activity = Activity.from_dict({"id": 1, "starts_at": "", "ends_at": "2026-06-03T11:00:00Z"})
+
+    assert activity.starts_at is None
+    assert activity.ends_at == datetime(2026, 6, 3, 11, 0, tzinfo=UTC)
+
+
+def test_secret_urls_and_tokens_stay_out_of_repr() -> None:
+    download = DocumentDownload.from_dict(payloads.DOCUMENT_DOWNLOAD)
+    ticket = UploadTicket.from_dict({**payloads.PUBLIC_UPLOAD, "upload_token": "receipt-1"})
+    document = Document.from_dict(payloads.TRIP_DOCUMENT)
+    user = User.from_dict(payloads.PROFILE)
+
+    for model, secret in [
+        (download, "SIGNED_PARAMETERS"),
+        (ticket, "upload/abc"),
+        (ticket, "receipt-1"),
+        (document, "SIGNED"),
+        (user, "abc123"),
+        (user, "anon_testuser"),
+    ]:
+        assert secret not in repr(model)
+    assert ticket.upload_token == "receipt-1"
+
+
+def test_every_owner_is_a_user_summary() -> None:
+    assert Trip.from_dict(payloads.TRIP).owner == UserSummary(id=1)
+    assert Expense.from_dict(payloads.EXPENSE).owner == UserSummary(id=1)
+    assert Category.from_dict(payloads.CATEGORY).owner == UserSummary(id=1)
+
+
+def test_trip_collaborator_count_reads_either_field() -> None:
+    assert Trip.from_dict({"id": 1, "collaborators": 3}).collaborators_count == 3
+    assert Trip.from_dict({"id": 1, "collaborators_count": 2}).collaborators_count == 2

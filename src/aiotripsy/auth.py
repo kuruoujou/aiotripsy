@@ -15,6 +15,9 @@ class AbstractAuth(ABC):
 
     Subclass this to plug in a token source, such as an OAuth 2 session that
     refreshes itself. OAuth access tokens use the ``Bearer`` scheme.
+
+    ``session`` is public: the client also uses it, without credentials, to
+    upload file bytes to storage.
     """
 
     token_scheme = "Bearer"

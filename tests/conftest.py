@@ -6,20 +6,12 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-
-FIXTURES = Path(__file__).parent / "fixtures"
-
-
-def load_fixture(name: str) -> Any:
-    """Load a JSON fixture by file name."""
-    return json.loads((FIXTURES / name).read_text())
 
 
 @dataclass
@@ -37,9 +29,10 @@ class RecordedRequest:
 @dataclass
 class _Route:
     status: int
-    body: str
+    body: bytes
     content_type: str
     delay: float
+    headers: dict[str, str] | None = None
 
 
 @dataclass
@@ -48,6 +41,7 @@ class FakeTripsy:
 
     url: str = ""
     requests: list[RecordedRequest] = field(default_factory=list)
+    unmatched: list[str] = field(default_factory=list)
     _routes: dict[tuple[str, str, frozenset[tuple[str, str]]], _Route] = field(default_factory=dict)
 
     def add(
@@ -58,17 +52,20 @@ class FakeTripsy:
         query: dict[str, str] | None = None,
         json_body: Any = None,
         text: str | None = None,
+        body: bytes | None = None,
         status: int = 200,
         content_type: str = "application/json",
         delay: float = 0,
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Register a canned response."""
-        body = text if text is not None else json.dumps(json_body)
+        if body is None:
+            body = (text if text is not None else json.dumps(json_body)).encode()
         key = (method, path, frozenset((query or {}).items()))
-        self._routes[key] = _Route(status, body, content_type, delay)
+        self._routes[key] = _Route(status, body, content_type, delay, headers)
 
     async def handle(self, request: web.Request) -> web.Response:
-        """Serve a registered response, or 599 so unmatched calls fail loudly."""
+        """Serve a registered response; unmatched calls fail the test at teardown."""
         body = await request.read()
         try:
             payload = json.loads(body) if body else None
@@ -82,10 +79,17 @@ class FakeTripsy:
         )
         route = self._routes.get((request.method, request.path, frozenset(query.items())))
         if route is None:
-            return web.Response(status=599, text=f"unmatched {request.method} {request.path_qs}")
+            # 418 maps to no specific aiotripsy error, and teardown fails the test.
+            self.unmatched.append(f"{request.method} {request.path_qs}")
+            return web.Response(status=418, text="unmatched")
         if route.delay:
             await asyncio.sleep(route.delay)
-        return web.Response(status=route.status, text=route.body, content_type=route.content_type)
+        return web.Response(
+            status=route.status,
+            body=route.body,
+            content_type=route.content_type,
+            headers=route.headers,
+        )
 
 
 @pytest.fixture
@@ -100,6 +104,7 @@ async def fake() -> AsyncIterator[FakeTripsy]:
         yield fake_api
     finally:
         await server.close()
+    assert not fake_api.unmatched, f"requests with no registered route: {fake_api.unmatched}"
 
 
 @pytest.fixture

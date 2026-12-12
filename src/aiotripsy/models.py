@@ -16,7 +16,9 @@ from mashumaro import DataClassDictMixin
 from mashumaro.config import BaseConfig
 
 
-def _parse_datetime(value: str) -> datetime:
+def _parse_datetime(value: str) -> datetime | None:
+    if not value:  # Tripsy sometimes sends "" for an unset time.
+        return None
     parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
@@ -98,13 +100,13 @@ class User(_TripsyModel):
     business: list[Any] = field(default_factory=list)
     default_currency: str | None = None
     store_currency: str | None = None
-    calendar_identifier: str | None = None
+    calendar_identifier: str | None = field(default=None, repr=False)  # private feed ID
     calendar_emojis: bool = False
     calendar_hidden_categories: Any = None
     calendar_lodgings_all_day: bool = False
     calendar_trips_all_day: bool = False
     is_newsletter_subscriber: bool = False
-    anonymous_email_identifier: str | None = None
+    anonymous_email_identifier: str | None = field(default=None, repr=False)
     notifications_flights_general_enabled: bool = False
     notifications_flights_departure_and_arrival: bool = False
     notifications_collaborators_new_activities_enabled: bool = False
@@ -125,6 +127,8 @@ class AuthUser(_TripsyModel):
 class Trip(_TripsyModel):
     """A trip (``GET /v2/trips``)."""
 
+    _user_fields = ("owner",)
+
     id: int
     internal_identifier: str | None = None
     name: str = ""
@@ -135,11 +139,20 @@ class Trip(_TripsyModel):
     starts_at: date | None = None
     ends_at: date | None = None
     number_of_days: int | None = None
-    owner: int | None = None
-    collaborators: int | None = None
+    owner: UserSummary | None = None
+    collaborators_count: int | None = None
     cover_gradient: int | None = None
     cover_image_url: str | None = None
     guests: list[Any] = field(default_factory=list)
+
+    @classmethod
+    def __pre_deserialize__(cls, d: dict[Any, Any]) -> dict[Any, Any]:
+        """Read the member count from either field Tripsy uses."""
+        # v2 sends the member count as "collaborators"; v1 also sends "collaborators_count".
+        cleaned = super().__pre_deserialize__(d)
+        if "collaborators_count" not in cleaned and isinstance(cleaned.get("collaborators"), int):
+            cleaned["collaborators_count"] = cleaned["collaborators"]
+        return cleaned
 
     @property
     def dates(self) -> tuple[date, date] | None:
@@ -315,9 +328,11 @@ class Activity(_TripsyModel):
 class Expense(_TripsyModel):
     """A trip expense (``/v1/trip/{id}/expenses``)."""
 
+    _user_fields = ("owner",)
+
     id: int
     trip: int | None = None
-    owner: int | None = None
+    owner: UserSummary | None = None
     title: str = ""
     date: datetime | None = None
     price: float | None = None
@@ -370,8 +385,10 @@ class Favorite(_TripsyModel):
 class Category(_TripsyModel):
     """A custom activity category; use ``slug`` as an activity's ``activity_type``."""
 
+    _user_fields = ("owner",)
+
     id: int
-    owner: int | None = None
+    owner: UserSummary | None = None
     slug: str = ""
     name: str = ""
     icon_name: str | None = None
@@ -481,7 +498,7 @@ class Document(_Placement, _TripsyModel):
     url: str | None = None
     thumb_url: str | None = None
     favicon_url: str | None = None
-    temp_read_url: str | None = None
+    temp_read_url: str | None = field(default=None, repr=False)  # signed URL
     created_at: datetime | None = None
     updated_at: datetime | None = None
     activities: list[Any] = field(default_factory=list)
@@ -493,7 +510,7 @@ class Document(_Placement, _TripsyModel):
 class DocumentDownload(_TripsyModel):
     """A short-lived download link. Treat the URL as a secret until it expires."""
 
-    download_url: str
+    download_url: str = field(repr=False)  # signed URL
     file_type: str | None = None
     title: str = ""
     expires_at: datetime | None = None
@@ -508,7 +525,7 @@ class UploadTicket(_TripsyModel):
     ``public_url``; private documents with ``upload_token`` for attaching.
     """
 
-    upload_url: str
+    upload_url: str = field(repr=False)  # presigned URL
     method: str = "PUT"
     headers: dict[str, str] = field(default_factory=dict)
     object_key: str = ""
@@ -517,5 +534,5 @@ class UploadTicket(_TripsyModel):
     visibility: str | None = None
     content_length: int | None = None
     expires_at: datetime | None = None
-    upload_token: str | None = None
+    upload_token: str | None = field(default=None, repr=False)
     public_url: str | None = None

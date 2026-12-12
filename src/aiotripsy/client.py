@@ -8,10 +8,18 @@ documentation directs. Updates send ``PATCH``, so only the given fields change.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, TypeVar
 
-from ._http import check_id, encode, format_datetime, raise_for_status, require_json, send
+from ._http import (
+    check_id,
+    encode,
+    format_datetime,
+    parse_model,
+    raise_for_status,
+    require_json,
+    send,
+)
 from .auth import AbstractAuth
 from .const import DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT
 from .exceptions import TripsyAuthenticationError, TripsyResponseError, TripsyValidationError
@@ -90,6 +98,18 @@ def _targets(**targets: int | None) -> dict[str, int]:
     return {name: check_id(value) for name, value in targets.items() if value is not None}
 
 
+def _check_trip_dates(fields: Mapping[str, Any]) -> None:
+    """Reject datetimes for a trip's calendar dates.
+
+    ``datetime`` is a subclass of ``date``, so type checkers accept one here, but it
+    would be sent as a UTC timestamp and could land on a different day.
+    """
+    for key in ("starts_at", "ends_at"):
+        value = fields.get(key)
+        if isinstance(value, datetime) or (value is not None and not isinstance(value, date | str)):
+            raise TypeError(f"Trip {key} must be a date, not {type(value).__name__}")
+
+
 class TripsyClient:
     """Async client for a signed-in Tripsy account.
 
@@ -125,23 +145,22 @@ class TripsyClient:
             kwargs["params"] = dict(params)
         if json is not None:
             kwargs["json"] = encode(json)
-        status, body = await send(self.auth.request(method, path, **kwargs), self._timeout, path)
+        context = f"{method} {path}"
+        status, body = await send(self.auth.request(method, path, **kwargs), self._timeout, context)
         if status == 401:
             if rejected_with_401 and isinstance(body, dict) and body.get("success") is False:
-                reason = body.get("error", "rejected")
-                raise TripsyValidationError(f"Tripsy rejected {path}: {reason}", status, body)
-            raise TripsyAuthenticationError("Tripsy rejected the access token")
-        raise_for_status(status, body, path)
-        return require_json(body, status, path)
+                reason = str(body.get("error", "rejected"))[:100]
+                raise TripsyValidationError(f"{context}: rejected ({reason!r})", status, body, body)
+            raise TripsyAuthenticationError(f"{context}: Tripsy rejected the access token")
+        raise_for_status(status, body, context)
+        return require_json(body, status, context)
 
     async def _get(self, path: str, model: type[M]) -> M:
         return self._parse(await self._request("GET", path), model, path)
 
     @staticmethod
     def _parse(data: Any, model: type[M], path: str) -> M:
-        if not isinstance(data, dict):
-            raise TripsyResponseError(f"Unexpected response shape for {path}")
-        return model.from_dict(data)
+        return parse_model(model, data, path)
 
     @staticmethod
     def _parse_optional(data: Any, model: type[M], path: str) -> M | None:
@@ -154,17 +173,25 @@ class TripsyClient:
         results: list[dict[str, Any]] = []
         for page in range(1, self._max_pages + 1):
             data = await self._request("GET", path, params={**(params or {}), "page": str(page)})
-            if not isinstance(data, dict) or not isinstance(data.get("results"), list):
-                raise TripsyResponseError(f"Unexpected list response shape for {path}")
-            results.extend(item for item in data["results"] if isinstance(item, dict))
+            results.extend(self._results(data, path))
             if not data.get("next"):
                 return results
         raise TripsyResponseError(f"{path} exceeded {self._max_pages} pages")
 
+    @staticmethod
+    def _results(data: Any, path: str) -> list[dict[str, Any]]:
+        """Return a list envelope's results, rejecting anything malformed."""
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise TripsyResponseError(f"{path}: unexpected list response shape", body=data)
+        results: list[dict[str, Any]] = data["results"]
+        if not all(isinstance(item, dict) for item in results):
+            raise TripsyResponseError(f"{path}: list contains a non-object item", body=data)
+        return results
+
     async def _list(
         self, path: str, model: type[M], params: Mapping[str, str] | None = None
     ) -> list[M]:
-        return [model.from_dict(item) for item in await self._paginate(path, params)]
+        return [self._parse(item, model, path) for item in await self._paginate(path, params)]
 
     @staticmethod
     def _sync_params(
@@ -179,7 +206,10 @@ class TripsyClient:
 
     async def _deleted_ids(self, path: str, updated_since: datetime | None) -> list[int]:
         items = await self._paginate(path, self._sync_params(updated_since, deleted=True))
-        return [item["id"] for item in items if isinstance(item.get("id"), int)]
+        ids = [item.get("id") for item in items]
+        if not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
+            raise TripsyResponseError(f"{path}: deleted list contains an invalid id", body=items)
+        return ids  # type: ignore[return-value]
 
     # --- account ------------------------------------------------------------------
 
@@ -287,12 +317,14 @@ class TripsyClient:
 
     async def async_create_trip(self, fields: TripFields) -> Trip | None:
         """Create a trip; None means one with this ``internal_identifier`` exists."""
+        _check_trip_dates(fields)
         return self._parse_optional(
             await self._request("POST", "/v1/trips", json=fields), Trip, "/v1/trips"
         )
 
     async def async_update_trip(self, trip_id: int, fields: TripFields) -> Trip:
         """Update a trip's fields."""
+        _check_trip_dates(fields)
         path = f"/v1/trips/{check_id(trip_id)}"
         return self._parse(await self._request("PATCH", path, json=fields), Trip, path)
 
@@ -484,7 +516,7 @@ class TripsyClient:
         path = f"/v1/trip/{check_id(trip_id)}/collaborator/{check_id(user_id)}/permissions"
         data = await self._request("PATCH", path, json=permissions)
         if not isinstance(data, dict):
-            raise TripsyResponseError(f"Unexpected response shape for {path}")
+            raise TripsyResponseError(f"{path}: unexpected response shape", body=data)
         return self._parse(data.get("permissions"), CollaboratorPermissions, path)
 
     async def async_remove_collaborator(self, trip_id: int, user_id: int) -> None:
@@ -513,10 +545,13 @@ class TripsyClient:
 
     async def async_get_categories(self) -> list[Category]:
         """Return custom categories you own or that share a trip with you."""
-        data = await self._request("GET", "/v1/categories")
-        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
-            raise TripsyResponseError("Unexpected response shape for /v1/categories")
-        return [Category.from_dict(item) for item in data["results"] if isinstance(item, dict)]
+        path = "/v1/categories"
+        data = await self._request("GET", path)
+        results = self._results(data, path)
+        if data.get("next"):
+            # Documented as unpaginated; refuse to return a partial list.
+            raise TripsyResponseError(f"{path}: response is paginated, which is unsupported")
+        return [self._parse(item, Category, path) for item in results]
 
     async def async_get_category(self, category_id: int) -> Category:
         """Return one category."""
@@ -613,8 +648,11 @@ class TripsyClient:
     ) -> Document:
         """Upload a file and attach it, in one call.
 
-        If the upload succeeds but attaching fails, the error is raised and the
-        file is not attached; retry with :meth:`async_attach_document`.
+        If attaching fails after the upload, the error is raised and the uploaded
+        bytes stay unattached until the ticket expires. To retry only the attach
+        step, run the three steps yourself: :meth:`async_prepare_upload`,
+        :func:`async_upload_to_storage`, then :meth:`async_attach_document` with the
+        ticket's ``object_key`` as ``url`` and its ``upload_token``.
         """
         child = _child(activity_id, hosting_id, transportation_id)
         parent_type, parent_id = child if child else ("trip", check_id(trip_id))

@@ -12,6 +12,7 @@ from aiotripsy import (
     TokenAuth,
     TripsyAuthenticationError,
     TripsyClient,
+    TripsyConnectionError,
     TripsyForbiddenError,
     TripsyNotFoundError,
     TripsyResponseError,
@@ -154,7 +155,6 @@ async def test_nested_lists_are_encoded(client: TripsyClient, fake: FakeTripsy) 
 async def test_other_client_errors_keep_their_status(
     client: TripsyClient, fake: FakeTripsy
 ) -> None:
-    fake.add("PUT", "/v1/trips/42", status=405, json_body={"detail": "Method not allowed."})
     fake.add("PATCH", "/v1/trips/42", status=405, json_body={"detail": "Method not allowed."})
 
     with pytest.raises(TripsyResponseError) as err:
@@ -184,3 +184,121 @@ async def test_unexpected_response_shapes_raise(
 
     with pytest.raises(TripsyResponseError):
         await call(client)
+
+
+async def test_forbidden_keeps_tripsys_explanation(client: TripsyClient, fake: FakeTripsy) -> None:
+    detail = "Trip owner needs an active Pro subscription."
+    fake.add(
+        "GET",
+        "/v2/trip/42/documents",
+        query={"page": "1"},
+        status=403,
+        json_body={"detail": detail},
+    )
+
+    with pytest.raises(TripsyForbiddenError) as err:
+        await client.async_get_documents(42)
+
+    assert err.value.body == {"detail": detail}
+    assert "GET /v2/trip/42/documents" in str(err.value)
+    assert detail in str(err.value)
+
+
+async def test_long_server_messages_are_truncated(client: TripsyClient, fake: FakeTripsy) -> None:
+    fake.add("GET", "/v1/trips/9", status=404, json_body={"detail": "x" * 5000})
+
+    with pytest.raises(TripsyNotFoundError) as err:
+        await client.async_get_trip(9)
+
+    assert len(str(err.value)) < 400
+
+
+async def test_list_shaped_validation_errors_are_kept(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    fake.add("POST", "/v1/guests/invite", status=400, json_body=["Trip is full"])
+
+    with pytest.raises(TripsyValidationError) as err:
+        await client.async_invite_guest(42, "a@example.com")
+
+    assert err.value.errors == {"non_field_errors": ["Trip is full"]}
+    assert "Trip is full" in str(err.value)
+
+
+async def test_server_errors_keep_their_status(client: TripsyClient, fake: FakeTripsy) -> None:
+    fake.add("GET", "/v1/me", status=503, text="maintenance", content_type="text/plain")
+
+    with pytest.raises(TripsyConnectionError) as err:
+        await client.async_get_me()
+
+    assert err.value.status == 503
+
+
+async def test_non_utf8_error_pages_still_map_by_status(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    # A proxy's latin-1 error page with no charset must not crash decoding.
+    fake.add("GET", "/v1/me", status=502, body=b"caf\xe9", content_type="text/html")
+
+    with pytest.raises(TripsyConnectionError):
+        await client.async_get_me()
+
+
+async def test_unparseable_items_raise_response_error(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    # A result without its required id.
+    fake.add(
+        "GET",
+        "/v2/trips",
+        query={"page": "1"},
+        json_body={"next": None, "results": [{"name": "x"}]},
+    )
+
+    with pytest.raises(TripsyResponseError):
+        await client.async_get_trips()
+
+
+@pytest.mark.parametrize(
+    "results",
+    [[{"id": 1}, "junk"], [{"id": "seven"}]],
+    ids=["non-object item", "non-integer deleted id"],
+)
+async def test_malformed_list_entries_raise_instead_of_being_dropped(
+    client: TripsyClient, fake: FakeTripsy, results: list[object]
+) -> None:
+    query = {"page": "1", "deleted": "true"}
+    fake.add("GET", "/v2/trips", query=query, json_body={"next": None, "results": results})
+
+    with pytest.raises(TripsyResponseError):
+        await client.async_get_deleted_trip_ids()
+
+
+async def test_paginated_categories_raise_rather_than_drop_pages(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    fake.add("GET", "/v1/categories", json_body={"next": "page2", "results": []})
+
+    with pytest.raises(TripsyResponseError, match="paginat"):
+        await client.async_get_categories()
+
+
+@pytest.mark.parametrize("key", ["starts_at", "ends_at"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c, fields: c.async_create_trip(fields),
+        lambda c, fields: c.async_update_trip(42, fields),
+    ],
+    ids=["create", "update"],
+)
+async def test_datetime_for_a_trip_date_is_rejected(
+    client: TripsyClient, fake: FakeTripsy, key: str, call: Any
+) -> None:
+    # Sending it as a UTC timestamp would move the day for zones east of UTC.
+    fields = {key: datetime(2026, 6, 1, tzinfo=UTC)}
+
+    with pytest.raises(TypeError, match=key):
+        await call(client, fields)
+
+    assert fake.requests == []

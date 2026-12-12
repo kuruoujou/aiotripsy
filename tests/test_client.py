@@ -15,7 +15,8 @@ from aiotripsy import (
     async_login,
 )
 
-from .conftest import FakeTripsy, load_fixture
+from . import payloads
+from .conftest import FakeTripsy
 
 EMPTY_PAGE: dict[str, object] = {"count": 0, "next": None, "previous": None, "results": []}
 SINCE = datetime(2026, 3, 15, tzinfo=UTC)
@@ -28,7 +29,7 @@ def client(session: aiohttp.ClientSession, fake: FakeTripsy) -> TripsyClient:
 
 
 async def test_get_me_sends_token_header(client: TripsyClient, fake: FakeTripsy) -> None:
-    fake.add("GET", "/v1/me", json_body=load_fixture("me.json"))
+    fake.add("GET", "/v1/me", json_body=payloads.PROFILE)
 
     user = await client.async_get_me()
 
@@ -43,7 +44,7 @@ async def test_custom_auth_uses_bearer_scheme(
         async def async_get_access_token(self) -> str:
             return "oauth-access"
 
-    fake.add("GET", "/v1/me", json_body=load_fixture("me.json"))
+    fake.add("GET", "/v1/me", json_body=payloads.PROFILE)
 
     await TripsyClient(OAuth(session, host=fake.url)).async_get_me()
 
@@ -51,8 +52,15 @@ async def test_custom_auth_uses_bearer_scheme(
 
 
 async def test_get_trips_follows_pagination(client: TripsyClient, fake: FakeTripsy) -> None:
-    fake.add("GET", "/v2/trips", query={"page": "1"}, json_body=load_fixture("trips_page1.json"))
-    fake.add("GET", "/v2/trips", query={"page": "2"}, json_body=load_fixture("trips_page2.json"))
+    fake.add(
+        "GET",
+        "/v2/trips",
+        query={"page": "1"},
+        json_body=payloads.page(payloads.TRIP, next_url="https://api.tripsy.app/v2/trips?page=2"),
+    )
+    fake.add(
+        "GET", "/v2/trips", query={"page": "2"}, json_body=payloads.page(payloads.TRIP_UNDATED)
+    )
 
     trips = await client.async_get_trips()
 
@@ -76,7 +84,7 @@ async def test_get_transportations_for_trip(client: TripsyClient, fake: FakeTrip
         "GET",
         "/v2/trip/42/transportations",
         query={"page": "1"},
-        json_body=load_fixture("transportations.json"),
+        json_body=payloads.page(payloads.TRANSPORTATION),
     )
 
     legs = await client.async_get_transportations(42)
@@ -86,7 +94,10 @@ async def test_get_transportations_for_trip(client: TripsyClient, fake: FakeTrip
 
 async def test_get_hostings_for_trip(client: TripsyClient, fake: FakeTripsy) -> None:
     fake.add(
-        "GET", "/v2/trip/42/hostings", query={"page": "1"}, json_body=load_fixture("hostings.json")
+        "GET",
+        "/v2/trip/42/hostings",
+        query={"page": "1"},
+        json_body=payloads.page(payloads.HOSTING),
     )
 
     stays = await client.async_get_hostings(42)
@@ -99,7 +110,7 @@ async def test_get_activities_for_trip(client: TripsyClient, fake: FakeTripsy) -
         "GET",
         "/v2/trip/42/activities",
         query={"page": "1"},
-        json_body=load_fixture("activities.json"),
+        json_body=payloads.page(payloads.ACTIVITY),
     )
 
     activities = await client.async_get_activities(42)
@@ -127,7 +138,7 @@ async def test_get_deleted_ids(
         "GET",
         path,
         query={"page": "1", "deleted": "true", "updatedSince": SINCE_PARAM},
-        json_body=load_fixture("deleted_ids.json"),
+        json_body=payloads.page({"id": 7}, {"id": 9}),
     )
 
     ids = await getattr(client, method_name)(*args, SINCE)
@@ -161,7 +172,7 @@ async def test_unreachable_host_raises_connection_error(session: aiohttp.ClientS
 async def test_timeout_raises_connection_error(
     session: aiohttp.ClientSession, fake: FakeTripsy
 ) -> None:
-    fake.add("GET", "/v1/me", json_body=load_fixture("me.json"), delay=1)
+    fake.add("GET", "/v1/me", json_body=payloads.PROFILE, delay=1)
     client = TripsyClient(TokenAuth(session, "t", host=fake.url), timeout=0.05)
 
     with pytest.raises(TripsyConnectionError):

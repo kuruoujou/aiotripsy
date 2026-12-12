@@ -3,7 +3,12 @@ from __future__ import annotations
 import aiohttp
 import pytest
 
-from aiotripsy import TripsyConnectionError, TripsyResponseError, async_register_client
+from aiotripsy import (
+    TripsyConnectionError,
+    TripsyResponseError,
+    TripsyValidationError,
+    async_register_client,
+)
 
 from .conftest import FakeTripsy
 
@@ -50,7 +55,7 @@ async def test_register_client_rejection_raises_response_error_with_reason(
         json_body={"error": "invalid_redirect_uri", "error_description": "Bad redirect."},
     )
 
-    with pytest.raises(TripsyResponseError, match="invalid_redirect_uri") as err:
+    with pytest.raises(TripsyValidationError, match="invalid_redirect_uri") as err:
         await async_register_client(
             session, client_name="HA", redirect_uris=["nope"], host=fake.url
         )
@@ -98,3 +103,18 @@ async def test_register_client_non_json_raises_response_error(
         await async_register_client(
             session, client_name="HA", redirect_uris=[REDIRECT], host=fake.url
         )
+
+
+async def test_register_client_reads_json_regardless_of_content_type(
+    session: aiohttp.ClientSession, fake: FakeTripsy
+) -> None:
+    fake.add(
+        "POST", "/o/register/", status=201, text='{"client_id": "abc"}', content_type="text/plain"
+    )
+
+    assert (
+        await async_register_client(
+            session, client_name="HA", redirect_uris=[REDIRECT], host=fake.url
+        )
+        == "abc"
+    )

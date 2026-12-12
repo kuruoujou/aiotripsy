@@ -28,7 +28,7 @@ Homepage = "https://github.com/kuruoujou/aiotripsy"
 Issues = "https://github.com/kuruoujou/aiotripsy/issues"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
@@ -52,7 +52,7 @@ branch = true
 
 [tool.mypy]
 strict = true
-packages = ["aiotripsy"]
+files = ["src", "tests"]
 
 [tool.ruff]
 target-version = "py313"

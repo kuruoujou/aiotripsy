@@ -12,8 +12,14 @@ class TripsyError(Exception):
 class TripsyConnectionError(TripsyError):
     """Tripsy could not be reached, timed out, or returned a server error (5xx).
 
-    These are usually transient; callers should retry later.
+    These are usually transient; callers should retry later. ``status`` is set
+    for server errors and None for network failures and timeouts.
     """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        """Store the HTTP status, if there was one."""
+        super().__init__(message)
+        self.status = status
 
 
 class TripsyAuthenticationError(TripsyError):
@@ -21,12 +27,17 @@ class TripsyAuthenticationError(TripsyError):
 
 
 class TripsyResponseError(TripsyError):
-    """Tripsy returned an unexpected client error or an unparseable response."""
+    """Tripsy returned an error or a response aiotripsy could not understand.
 
-    def __init__(self, message: str, status: int | None = None) -> None:
-        """Store the HTTP status alongside the message."""
+    ``body`` holds the parsed response body when there was one, such as
+    ``{"detail": "..."}``. Treat it as untrusted server data.
+    """
+
+    def __init__(self, message: str, status: int | None = None, body: Any = None) -> None:
+        """Store the HTTP status and response body alongside the message."""
         super().__init__(message)
         self.status = status
+        self.body = body
 
 
 class TripsyValidationError(TripsyResponseError):
@@ -36,10 +47,14 @@ class TripsyValidationError(TripsyResponseError):
     """
 
     def __init__(
-        self, message: str, status: int | None = None, errors: dict[str, Any] | None = None
+        self,
+        message: str,
+        status: int | None = None,
+        errors: dict[str, Any] | None = None,
+        body: Any = None,
     ) -> None:
-        """Store the error body alongside the message and status."""
-        super().__init__(message, status)
+        """Store the field errors alongside the message, status and raw body."""
+        super().__init__(message, status, body)
         self.errors: dict[str, Any] = errors or {}
 
 
