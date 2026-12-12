@@ -13,6 +13,7 @@ from typing import Any, TypeVar
 from urllib.parse import urlencode
 
 from ._http import (
+    MAX_RESPONSE_BYTES,
     check_id,
     format_datetime,
     parse_model,
@@ -22,7 +23,12 @@ from ._http import (
 )
 from .auth import AbstractAuth
 from .const import DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT
-from .exceptions import TripsyAuthenticationError, TripsyResponseError, TripsyValidationError
+from .exceptions import (
+    TripsyAuthenticationError,
+    TripsyDuplicateError,
+    TripsyResponseError,
+    TripsyValidationError,
+)
 from .fields import (
     ActivityFields,
     AuthUserFields,
@@ -123,13 +129,17 @@ class TripsyClient:
         *,
         timeout: float = DEFAULT_TIMEOUT,
         max_pages: int = DEFAULT_MAX_PAGES,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
     ) -> None:
         """Create a client using the given auth provider."""
         if max_pages < 1:
             raise ValueError(f"max_pages must be at least 1, got {max_pages}")
+        if max_response_bytes < 1:
+            raise ValueError(f"max_response_bytes must be at least 1, got {max_response_bytes}")
         self.auth = auth
         self._timeout = timeout
         self._max_pages = max_pages
+        self._max_response_bytes = max_response_bytes
 
     # --- plumbing --------------------------------------------------------------
 
@@ -156,6 +166,7 @@ class TripsyClient:
             headers=headers,
             timeout=self._timeout,
             context=context,
+            max_body=self._max_response_bytes,
         )
         raise_for_status(reply, context)
         return require_json(reply.body, reply.status, context)
@@ -168,9 +179,11 @@ class TripsyClient:
         return parse_model(model, data, path)
 
     @staticmethod
-    def _parse_optional(data: Any, model: type[M], path: str) -> M | None:
-        """Parse an object, or return None for the empty 200 Tripsy sends for duplicates."""
-        return None if data is None else TripsyClient._parse(data, model, path)
+    def _parse_created(data: Any, model: type[M], path: str, key: str) -> M:
+        """Parse a created object; Tripsy's empty 200 means it already had one."""
+        if data is None:
+            raise TripsyDuplicateError(f"POST {path}: Tripsy already has one with this {key}")
+        return TripsyClient._parse(data, model, path)
 
     async def _paginate(
         self, path: str, params: Mapping[str, str] | None = None
@@ -333,12 +346,14 @@ class TripsyClient:
         """Return one trip."""
         return await self._get(f"/v1/trips/{check_id(trip_id)}", Trip)
 
-    async def async_create_trip(self, fields: TripFields) -> Trip | None:
-        """Create a trip; None means one with this ``internal_identifier`` exists."""
+    async def async_create_trip(self, fields: TripFields) -> Trip:
+        """Create a trip.
+
+        Raises ``TripsyDuplicateError`` if one with this ``internal_identifier`` exists.
+        """
         _check_trip_dates(fields)
-        return self._parse_optional(
-            await self._request("POST", "/v1/trips", json=fields), Trip, "/v1/trips"
-        )
+        data = await self._request("POST", "/v1/trips", json=fields)
+        return self._parse_created(data, Trip, "/v1/trips", "internal_identifier")
 
     async def async_update_trip(self, trip_id: int, fields: TripFields) -> Trip:
         """Update a trip's fields."""
@@ -354,9 +369,10 @@ class TripsyClient:
 
     async def _create_item(
         self, trip_id: int, plural: str, fields: Mapping[str, Any], model: type[M]
-    ) -> M | None:
+    ) -> M:
         path = f"/v1/trip/{check_id(trip_id)}/{plural}"
-        return self._parse_optional(await self._request("POST", path, json=fields), model, path)
+        data = await self._request("POST", path, json=fields)
+        return self._parse_created(data, model, path, "internal_identifier")
 
     async def _update_item(
         self, trip_id: int, kind: str, item_id: int, fields: Mapping[str, Any], model: type[M]
@@ -399,8 +415,8 @@ class TripsyClient:
 
     async def async_create_transportation(
         self, trip_id: int, fields: TransportationFields
-    ) -> Transportation | None:
-        """Add a leg; None means one with this ``internal_identifier`` exists."""
+    ) -> Transportation:
+        """Add a leg; raises ``TripsyDuplicateError`` if its ``internal_identifier`` exists."""
         return await self._create_item(trip_id, "transportations", fields, Transportation)
 
     async def async_update_transportation(
@@ -437,8 +453,8 @@ class TripsyClient:
         """Return one stay."""
         return await self._get(f"/v2/trip/{check_id(trip_id)}/hosting/{check_id(item_id)}", Hosting)
 
-    async def async_create_hosting(self, trip_id: int, fields: HostingFields) -> Hosting | None:
-        """Add a stay; None means one with this ``internal_identifier`` exists."""
+    async def async_create_hosting(self, trip_id: int, fields: HostingFields) -> Hosting:
+        """Add a stay; raises ``TripsyDuplicateError`` if its ``internal_identifier`` exists."""
         return await self._create_item(trip_id, "hostings", fields, Hosting)
 
     async def async_update_hosting(
@@ -477,8 +493,11 @@ class TripsyClient:
         path = f"/v2/trip/{check_id(trip_id)}/activity/{check_id(item_id)}"
         return await self._get(path, Activity)
 
-    async def async_create_activity(self, trip_id: int, fields: ActivityFields) -> Activity | None:
-        """Add an activity; None means one with this ``internal_identifier`` exists."""
+    async def async_create_activity(self, trip_id: int, fields: ActivityFields) -> Activity:
+        """Add an activity.
+
+        Raises ``TripsyDuplicateError`` if one with this ``internal_identifier`` exists.
+        """
         return await self._create_item(trip_id, "activities", fields, Activity)
 
     async def async_update_activity(
@@ -576,10 +595,13 @@ class TripsyClient:
         """Return one category."""
         return await self._get(f"/v1/categories/{check_id(category_id)}", Category)
 
-    async def async_create_category(self, fields: CategoryFields) -> Category | None:
-        """Create a category; None means you already own one with this slug."""
+    async def async_create_category(self, fields: CategoryFields) -> Category:
+        """Create a category.
+
+        Raises ``TripsyDuplicateError`` if you already own one with this slug.
+        """
         data = await self._request("POST", "/v1/categories", json=fields)
-        return self._parse_optional(data, Category, "/v1/categories")
+        return self._parse_created(data, Category, "/v1/categories", "slug")
 
     async def async_update_category(self, category_id: int, fields: CategoryFields) -> Category:
         """Update a category you own."""
@@ -688,6 +710,8 @@ class TripsyClient:
             parent_type=parent_type,
             parent_id=parent_id,
         )
+        if not ticket.object_key:  # without it the upload could never be attached
+            raise TripsyResponseError("Storage upload ticket has no object_key")
         await async_upload_to_storage(self.auth.session, ticket, data, timeout=upload_timeout)
         fields: DocumentFields = {
             "url": ticket.object_key,

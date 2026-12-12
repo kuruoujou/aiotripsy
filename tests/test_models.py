@@ -373,3 +373,20 @@ def test_placement_fields_come_from_the_mixin() -> None:
     assert attached.hosting_ids == [4]
     assert attached.activity_ids == []
     assert attached.transportation_ids == []
+
+
+@pytest.mark.parametrize(
+    ("at", "zone"),
+    [("9999-12-31T23:00:00Z", "Asia/Tokyo"), ("0001-01-01T01:00:00Z", "America/Los_Angeles")],
+    ids=["max", "min"],
+)
+def test_local_time_at_the_ends_of_the_calendar_falls_back_to_utc(at: str, zone: str) -> None:
+    activity = Activity.from_dict({"id": 1, "starts_at": at, "timezone": zone})
+
+    assert activity.starts_local == activity.starts_at
+
+
+@pytest.mark.parametrize("value", ["101", {"id": 4}, 7])
+def test_list_fields_reject_other_types(value: object) -> None:
+    with pytest.raises(ValueError, match="hostings"):
+        Document.from_dict({"id": 1, "hostings": value})

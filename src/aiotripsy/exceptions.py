@@ -35,6 +35,14 @@ class TripsyRateLimitError(TripsyConnectionError):
         self.retry_after = retry_after
 
 
+class TripsyDuplicateError(TripsyError):
+    """Tripsy already has this object, so it created nothing.
+
+    Raised when a create reuses an ``internal_identifier`` (or, for categories, a
+    slug): Tripsy answers with an empty success response instead of the object.
+    """
+
+
 class TripsyAuthenticationError(TripsyError):
     """The credentials or token were rejected.
 

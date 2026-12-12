@@ -91,6 +91,38 @@ async def test_public_timeouts_are_not_capped_by_the_session(
     await call(short_session, fake.url)
 
 
+async def test_a_longer_timeout_is_not_cut_short_by_the_idle_limit(
+    session: aiohttp.ClientSession, fake: FakeTripsy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_http, "SOCK_READ_TIMEOUT", 0.1)
+    monkeypatch.setattr(_http, "CONNECT_TIMEOUT", 0.1)
+    fake.add("GET", "/v1/me", json_body=payloads.PROFILE, delay=0.3)
+    client = TripsyClient(TokenAuth(session, "t", host=fake.url), timeout=5)
+
+    user = await client.async_get_me()
+
+    assert user.id == 1
+
+
+async def test_upload_without_a_total_limit_gives_up_waiting_for_a_connection(
+    fake: FakeTripsy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_http, "CONNECT_TIMEOUT", 0.1)
+    fake.add("PUT", "/s3/busy", text="", delay=0.5)
+    fake.add("PUT", "/s3/put", text="")
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=1)) as one_connection:
+        busy = asyncio.create_task(
+            async_upload_to_storage(
+                one_connection, UploadTicket(upload_url=f"{fake.url}/s3/busy"), b"a", timeout=5
+            )
+        )
+        await asyncio.sleep(0.05)  # let it take the only connection
+        ticket = UploadTicket(upload_url=f"{fake.url}/s3/put")
+        with pytest.raises(TripsyConnectionError, match="ConnectionTimeoutError"):
+            await async_upload_to_storage(one_connection, ticket, b"data", timeout=None)
+        await busy
+
+
 async def test_upload_without_a_total_limit_still_gives_up_on_a_silent_server(
     session: aiohttp.ClientSession, fake: FakeTripsy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -106,9 +138,9 @@ async def test_upload_without_a_total_limit_still_gives_up_on_a_silent_server(
 
 
 async def test_oversized_response_is_refused(
-    client: TripsyClient, fake: FakeTripsy, monkeypatch: pytest.MonkeyPatch
+    session: aiohttp.ClientSession, fake: FakeTripsy
 ) -> None:
-    monkeypatch.setattr(_http, "MAX_RESPONSE_BYTES", 100)
+    client = TripsyClient(TokenAuth(session, "t", host=fake.url), max_response_bytes=100)
     fake.add("GET", "/v1/me", text=" " * 101)
 
     with pytest.raises(TripsyResponseError, match="larger than 100 bytes"):
@@ -116,15 +148,30 @@ async def test_oversized_response_is_refused(
 
 
 async def test_response_of_exactly_the_limit_is_read(
-    client: TripsyClient, fake: FakeTripsy, monkeypatch: pytest.MonkeyPatch
+    session: aiohttp.ClientSession, fake: FakeTripsy
 ) -> None:
     body = b'{"id": 1}'
-    monkeypatch.setattr(_http, "MAX_RESPONSE_BYTES", len(body))
+    client = TripsyClient(TokenAuth(session, "t", host=fake.url), max_response_bytes=len(body))
     fake.add("GET", "/v1/me", body=body)
 
     user = await client.async_get_me()
 
     assert user.id == 1
+
+
+async def test_client_response_limit_defaults_to_32_mib(
+    session: aiohttp.ClientSession, fake: FakeTripsy
+) -> None:
+    fake.add("GET", "/v1/me", text=" " * (32 * 1024 * 1024 + 1))
+
+    with pytest.raises(TripsyResponseError, match="larger than 33554432 bytes"):
+        await TripsyClient(TokenAuth(session, "t", host=fake.url)).async_get_me()
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+async def test_response_limit_must_be_positive(session: aiohttp.ClientSession, limit: int) -> None:
+    with pytest.raises(ValueError, match="max_response_bytes"):
+        TripsyClient(TokenAuth(session, "t"), max_response_bytes=limit)
 
 
 async def test_endless_storage_response_is_cut_off(

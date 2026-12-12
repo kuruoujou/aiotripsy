@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
@@ -11,6 +12,8 @@ from aiotripsy import (
     TripsyAuthenticationError,
     TripsyClient,
     TripsyConnectionError,
+    TripsyDuplicateError,
+    TripsyError,
     TripsyForbiddenError,
     TripsyNotFoundError,
     TripsyResponseError,
@@ -57,13 +60,40 @@ async def test_no_content_returns_none(client: TripsyClient, fake: FakeTripsy) -
     assert fake.requests[0].method == "DELETE"
 
 
-async def test_empty_200_on_create_means_duplicate(client: TripsyClient, fake: FakeTripsy) -> None:
-    # Tripsy answers a create with a reused internal_identifier with an empty 200.
-    fake.add("POST", "/v1/trips", status=200, text="", content_type="text/plain")
+@pytest.mark.parametrize(
+    ("path", "call"),
+    [
+        ("/v1/trips", lambda c: c.async_create_trip({"internal_identifier": "abc"})),
+        (
+            "/v1/trip/42/transportations",
+            lambda c: c.async_create_transportation(42, {"internal_identifier": "abc"}),
+        ),
+        (
+            "/v1/trip/42/hostings",
+            lambda c: c.async_create_hosting(42, {"internal_identifier": "a"}),
+        ),
+        (
+            "/v1/trip/42/activities",
+            lambda c: c.async_create_activity(42, {"internal_identifier": "abc"}),
+        ),
+        ("/v1/categories", lambda c: c.async_create_category({"slug": "food"})),
+    ],
+    ids=["trip", "transportation", "hosting", "activity", "category"],
+)
+async def test_empty_200_on_create_raises_duplicate_error(
+    client: TripsyClient,
+    fake: FakeTripsy,
+    path: str,
+    call: Callable[[TripsyClient], Awaitable[object]],
+) -> None:
+    # Tripsy answers a create with a reused internal_identifier (or slug) with an empty 200.
+    fake.add("POST", path, status=200, text="", content_type="text/plain")
 
-    assert (
-        await client.async_create_trip({"name": "Italy", "internal_identifier": "abc123"}) is None
-    )
+    with pytest.raises(TripsyDuplicateError, match=path) as err:
+        await call(client)
+
+    assert isinstance(err.value, TripsyError)
+    assert not isinstance(err.value, TripsyResponseError)
 
 
 async def test_empty_body_where_an_object_is_required_raises(
@@ -203,7 +233,8 @@ async def test_long_server_messages_are_truncated(client: TripsyClient, fake: Fa
     with pytest.raises(TripsyNotFoundError) as err:
         await client.async_get_trip(9)
 
-    assert len(str(err.value)) < 400
+    assert "x" * 200 + "…" in str(err.value)
+    assert "x" * 201 not in str(err.value)
 
 
 async def test_list_shaped_validation_errors_are_kept(
@@ -346,3 +377,22 @@ async def test_create_expense_requires_the_created_expense(
 
     with pytest.raises(TripsyResponseError):
         await client.async_create_expense(42, {"title": "Dinner"})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"starts_at": "not a date"},
+        {"hidden": "false"},
+        {"id": True},
+        {"guests": "101"},
+    ],
+    ids=["date", "bool", "int", "list"],
+)
+async def test_unreadable_fields_raise_response_error(
+    client: TripsyClient, fake: FakeTripsy, bad: dict[str, object]
+) -> None:
+    fake.add("GET", "/v1/trips/42", json_body={**TRIP, **bad})
+
+    with pytest.raises(TripsyResponseError, match="could not parse"):
+        await client.async_get_trip(42)

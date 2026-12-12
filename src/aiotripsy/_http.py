@@ -36,9 +36,11 @@ MAX_DETAIL = 200
 # 100 items and emails with their attachments inline.
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
-# Limits that apply even when a request has no total timeout: connecting, and
-# waiting for the next bytes of a response. aiohttp starts the read limit only
-# after the request body is sent, so slow uploads are not cut short.
+# Limits that apply only when a request has no total timeout: getting a
+# connection (including waiting for a free one in the pool), opening the socket,
+# and waiting for the next bytes of a response. aiohttp starts the read limit
+# only after the request body is sent, so slow uploads are not cut short.
+CONNECT_TIMEOUT = 60.0
 SOCK_CONNECT_TIMEOUT = 30.0
 SOCK_READ_TIMEOUT = 60.0
 
@@ -90,9 +92,8 @@ def check_id(value: object) -> int:
     return value
 
 
-async def _read_limited(response: aiohttp.ClientResponse, context: str) -> bytes:
-    """Read the whole body, refusing one larger than ``MAX_RESPONSE_BYTES``."""
-    limit = MAX_RESPONSE_BYTES
+async def _read_limited(response: aiohttp.ClientResponse, context: str, limit: int) -> bytes:
+    """Read the whole body, refusing one larger than ``limit`` bytes."""
     chunks: list[bytes] = []
     size = 0
     async for chunk in response.content.iter_any():
@@ -103,13 +104,13 @@ async def _read_limited(response: aiohttp.ClientResponse, context: str) -> bytes
     return b"".join(chunks)
 
 
-async def read_body(response: aiohttp.ClientResponse, context: str) -> Any:
+async def read_body(response: aiohttp.ClientResponse, context: str, limit: int) -> Any:
     """Return parsed JSON, ``None`` for an empty body, or ``NonJson`` otherwise.
 
     Decoding never fails: bytes that don't match the charset are replaced, so an
     odd proxy error page still reaches the status checks.
     """
-    raw = await _read_limited(response, context)
+    raw = await _read_limited(response, context, limit)
     try:
         text = raw.decode(response.charset or "utf-8", errors="replace")
     except LookupError:  # unknown charset name
@@ -220,6 +221,19 @@ def _failure(err: BaseException, redact: bool) -> str:
     return kind
 
 
+def _client_timeout(timeout: float | None) -> aiohttp.ClientTimeout:
+    """Return aiohttp's per-request timeout, replacing the session's entirely."""
+    if timeout is not None:
+        # asyncio.timeout bounds everything; no shorter limit may undercut it.
+        return aiohttp.ClientTimeout(total=None)
+    return aiohttp.ClientTimeout(
+        total=None,
+        connect=CONNECT_TIMEOUT,
+        sock_connect=SOCK_CONNECT_TIMEOUT,
+        sock_read=SOCK_READ_TIMEOUT,
+    )
+
+
 async def request(
     session: aiohttp.ClientSession,
     method: str,
@@ -232,13 +246,15 @@ async def request(
     json: Any = None,
     data: bytes | None = None,
     redact: bool = False,
+    max_body: int | None = None,
 ) -> Reply:
     """Send one request and read its body, mapping network failures and timeouts.
 
     Every request goes through here: redirects are never followed, JSON bodies are
-    encoded with :func:`encode`, and the body read is capped. ``timeout`` bounds
-    the whole exchange and None means no total limit; the session's own timeout
-    is overridden, but connecting and waiting for response bytes stay bounded.
+    encoded with :func:`encode`, and the body read is capped at ``max_body`` bytes
+    (``MAX_RESPONSE_BYTES`` if None). ``timeout`` bounds the whole exchange and
+    replaces the session's own timeout. None means no total limit, but getting a
+    connection and waiting for response bytes stay bounded.
     ``redact`` keeps the URL and the underlying exception out of any error, for
     URLs that are credentials. Logs each outcome at DEBUG, never bodies or URLs.
     """
@@ -254,12 +270,12 @@ async def request(
                 data=data,
                 headers=headers,
                 allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(
-                    total=None, sock_connect=SOCK_CONNECT_TIMEOUT, sock_read=SOCK_READ_TIMEOUT
-                ),
+                timeout=_client_timeout(timeout),
             )
             try:
-                body = await read_body(response, context)
+                body = await read_body(
+                    response, context, MAX_RESPONSE_BYTES if max_body is None else max_body
+                )
             finally:
                 response.release()
             reply = Reply(response.status, body, response.headers)

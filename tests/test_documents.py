@@ -304,3 +304,19 @@ async def test_upload_to_an_item_checks_the_trip_id_before_uploading(
 )
 def test_storage_urls_must_be_https_unless_they_stay_on_this_machine(url: str) -> None:
     assert str(_storage_url(url)) == url
+
+
+@pytest.mark.parametrize("object_key", [None, ""])
+async def test_ticket_without_an_object_key_uploads_nothing(
+    client: TripsyClient, fake: FakeTripsy, object_key: str | None
+) -> None:
+    fake.add(
+        "POST", "/v1/storage/uploads", json_body={**upload_ticket(fake), "object_key": object_key}
+    )
+
+    with pytest.raises(TripsyResponseError, match="object_key"):
+        await client.async_upload_document(
+            42, b"%PDF-", filename="b.pdf", content_type="application/pdf", title="B"
+        )
+
+    assert [r.path for r in fake.requests] == ["/v1/storage/uploads"]

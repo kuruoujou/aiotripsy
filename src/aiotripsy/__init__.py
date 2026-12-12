@@ -14,6 +14,7 @@ from .const import (
 from .exceptions import (
     TripsyAuthenticationError,
     TripsyConnectionError,
+    TripsyDuplicateError,
     TripsyError,
     TripsyForbiddenError,
     TripsyNotFoundError,
@@ -108,6 +109,7 @@ __all__ = [
     "TripsyAuthenticationError",
     "TripsyClient",
     "TripsyConnectionError",
+    "TripsyDuplicateError",
     "TripsyError",
     "TripsyForbiddenError",
     "TripsyNotFoundError",

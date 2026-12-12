@@ -71,6 +71,7 @@ class TransportationFields(TypedDict, total=False):
     arrival_address: str
     arrival_longitude: float
     arrival_latitude: float
+    arrival_apple_maps_id: str
     company: str
     seat_number: str
     seat_class: str

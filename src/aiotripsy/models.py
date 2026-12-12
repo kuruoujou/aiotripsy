@@ -8,9 +8,9 @@ not publish response schemas, so parsing must survive additive API changes.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, date, datetime, tzinfo
-from typing import Any, ClassVar
+from typing import Any, ClassVar, get_origin, get_type_hints
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mashumaro import DataClassDictMixin
@@ -63,7 +63,21 @@ def _zone(name: str | None) -> tzinfo:
 def _localize(value: datetime | None, zone_name: str | None) -> datetime | None:
     if value is None:
         return None
-    return value.astimezone(_zone(zone_name))
+    try:
+        return value.astimezone(_zone(zone_name))
+    except OverflowError:  # within hours of year 1 or 9999
+        return value
+
+
+_LIST_FIELDS: dict[type, tuple[str, ...]] = {}
+
+
+def _list_fields(cls: type) -> tuple[str, ...]:
+    """Names of a model's fields declared as ``list[...]``, worked out once per model."""
+    if cls not in _LIST_FIELDS:
+        hints = get_type_hints(cls)
+        _LIST_FIELDS[cls] = tuple(f.name for f in fields(cls) if get_origin(hints[f.name]) is list)
+    return _LIST_FIELDS[cls]
 
 
 class _TripsyModel(DataClassDictMixin):
@@ -84,6 +98,11 @@ class _TripsyModel(DataClassDictMixin):
     def __pre_deserialize__(cls, d: dict[Any, Any]) -> dict[Any, Any]:
         # Treat explicit nulls like missing keys so field defaults apply.
         cleaned = {key: value for key, value in d.items() if value is not None}
+        for name in _list_fields(cls):
+            # mashumaro would iterate a string or dict into a list of characters or keys.
+            if name in cleaned and not isinstance(cleaned[name], list):
+                kind = type(cleaned[name]).__name__
+                raise ValueError(f'Field "{name}" of {cls.__name__} must be a list, not {kind}')
         for name in cls._user_fields:
             if isinstance(cleaned.get(name), int):  # True becomes {"id": True}, then fails
                 cleaned[name] = {"id": cleaned[name]}
