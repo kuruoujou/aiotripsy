@@ -28,3 +28,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run mypy
       - run: uv run pytest --cov --cov-report=term-missing --cov-fail-under=95
+      - name: Build with the pinned build dependencies
+        # The release builds this way; catch a stale build-constraints.txt here.
+        if: matrix.python-version == '3.13'
+        run: uv build --build-constraints build-constraints.txt --require-hashes

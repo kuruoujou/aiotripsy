@@ -24,6 +24,7 @@ from aiotripsy import (
     TripsyValidationError,
     async_login,
     async_prepare_public_upload,
+    async_verify_email,
 )
 
 from . import payloads
@@ -300,3 +301,69 @@ async def test_requests_are_logged_at_debug_without_secrets(
     assert "200" in caplog.text
     assert "secret-token" not in caplog.text
     assert "test@example.com" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("²", None),  # a non-ASCII digit
+        ("x, 1 Jan 99999999999 00:00:00 GMT", None),  # a year too large for datetime
+        ("9" * 400, 86400),  # would be float("inf")
+        ("999999", 86400),
+        ("Fri, 31 Dec 9999 23:59:59 GMT", 86400),
+        ("86400", 86400),
+    ],
+    ids=["superscript", "huge year", "huge number", "over a day", "far future", "one day"],
+)
+async def test_retry_after_never_escapes_or_runs_away(
+    client: TripsyClient, fake: FakeTripsy, header: str, expected: float | None
+) -> None:
+    fake.add("GET", "/v1/me", status=429, text="", headers={"Retry-After": header})
+
+    with pytest.raises(TripsyRateLimitError) as err:
+        await client.async_get_me()
+
+    assert err.value.retry_after == expected
+
+
+# --- translated errors keep the response ------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [400, 403])
+async def test_rejected_login_keeps_status_and_body(
+    session: aiohttp.ClientSession, fake: FakeTripsy, status: int
+) -> None:
+    body = {"non_field_errors": ["Unable to log in with provided credentials."]}
+    fake.add("POST", "/auth", status=status, json_body=body)
+
+    with pytest.raises(TripsyAuthenticationError) as err:
+        await async_login(session, "a", "pw", host=fake.url)
+
+    assert err.value.status == status
+    assert err.value.body == body
+
+
+async def test_bad_verification_link_keeps_status_and_body(
+    session: aiohttp.ClientSession, fake: FakeTripsy
+) -> None:
+    fake.add("GET", "/v1/emails/abc/verify", status=401, json_body={"success": False})
+
+    with pytest.raises(TripsyValidationError) as err:
+        await async_verify_email(session, "abc", host=fake.url)
+
+    assert err.value.status == 401
+    assert err.value.body == {"success": False}
+
+
+async def test_rejected_email_has_field_shaped_errors(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    body = {"success": False, "error": "invalid_email"}
+    fake.add("POST", "/v1/emails/add", status=401, json_body=body)
+
+    with pytest.raises(TripsyValidationError) as err:
+        await client.async_add_email("nope")
+
+    assert err.value.errors == {"email": ["invalid_email"]}
+    assert err.value.body == body
+    assert err.value.status == 401

@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
-from collections.abc import Awaitable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
@@ -14,6 +15,7 @@ from typing import Any, NamedTuple
 
 import aiohttp
 from mashumaro import DataClassDictMixin
+from yarl import URL
 
 from .exceptions import (
     TripsyAuthenticationError,
@@ -29,6 +31,21 @@ _LOGGER = logging.getLogger("aiotripsy")
 
 # Longest server-supplied text quoted in an exception message.
 MAX_DETAIL = 200
+
+# Largest response body read into memory. Tripsy's biggest replies are pages of
+# 100 items and emails with their attachments inline.
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+
+# Limits that apply even when a request has no total timeout: connecting, and
+# waiting for the next bytes of a response. aiohttp starts the read limit only
+# after the request body is sent, so slow uploads are not cut short.
+SOCK_CONNECT_TIMEOUT = 30.0
+SOCK_READ_TIMEOUT = 60.0
+
+# Longest Retry-After honored; anything later is read as this.
+MAX_RETRY_AFTER = 86400.0
+
+_DIGITS = re.compile(r"[0-9]+")
 
 
 class Reply(NamedTuple):
@@ -73,13 +90,26 @@ def check_id(value: object) -> int:
     return value
 
 
-async def read_body(response: aiohttp.ClientResponse) -> Any:
+async def _read_limited(response: aiohttp.ClientResponse, context: str) -> bytes:
+    """Read the whole body, refusing one larger than ``MAX_RESPONSE_BYTES``."""
+    limit = MAX_RESPONSE_BYTES
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in response.content.iter_any():
+        size += len(chunk)
+        if size > limit:  # the caller's release() then drops the half-read connection
+            raise TripsyResponseError(f"{context}: response is larger than {limit} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def read_body(response: aiohttp.ClientResponse, context: str) -> Any:
     """Return parsed JSON, ``None`` for an empty body, or ``NonJson`` otherwise.
 
     Decoding never fails: bytes that don't match the charset are replaced, so an
     odd proxy error page still reaches the status checks.
     """
-    raw = await response.read()
+    raw = await _read_limited(response, context)
     try:
         text = raw.decode(response.charset or "utf-8", errors="replace")
     except LookupError:  # unknown charset name
@@ -120,17 +150,21 @@ def _field_errors(body: Any) -> dict[str, Any]:
 
 
 def retry_after(headers: Mapping[str, str]) -> float | None:
-    """Return the seconds a ``Retry-After`` header asks for, or None."""
+    """Return the seconds a ``Retry-After`` header asks for, or None if unusable.
+
+    Never raises, and never returns more than ``MAX_RETRY_AFTER``, so the value is
+    always safe to sleep on.
+    """
     value = headers.get("Retry-After", "").strip()
-    if value.isdigit():
-        return float(value)
+    if _DIGITS.fullmatch(value):  # ASCII only: str.isdigit() accepts "²"
+        return min(float(value), MAX_RETRY_AFTER)
     try:
         when = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
-    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+    return min(max(0.0, (when - datetime.now(UTC)).total_seconds()), MAX_RETRY_AFTER)
 
 
 def raise_for_status(reply: Reply, context: str) -> None:
@@ -175,23 +209,67 @@ def parse_model[M: DataClassDictMixin](model: type[M], data: Any, context: str) 
         raise TripsyResponseError(f"{context}: could not parse response ({err})") from err
 
 
-async def send(
-    request: Awaitable[aiohttp.ClientResponse], timeout: float | None, context: str
-) -> Reply:
-    """Await a request and read its body, mapping network failures and timeouts.
+def _failure(err: BaseException, redact: bool) -> str:
+    """Name a network failure without quoting anything that may hold the URL."""
+    kind = type(err).__name__
+    # OS errors name the host and port, or the URL if sending a body failed.
+    # Timeouts and response errors quote the URL. Callers redact URLs that are
+    # credentials; the others hold nothing secret.
+    if not redact and isinstance(err, aiohttp.ClientOSError):
+        return f"{kind}: {err}"
+    return kind
 
-    ``timeout`` covers sending the request and reading the whole response; None
-    means no limit. Logs each request's outcome at DEBUG, never its body.
+
+async def request(
+    session: aiohttp.ClientSession,
+    method: str,
+    url: str | URL,
+    *,
+    timeout: float | None,
+    context: str,
+    headers: Mapping[str, str] | None = None,
+    params: Mapping[str, str] | None = None,
+    json: Any = None,
+    data: bytes | None = None,
+    redact: bool = False,
+) -> Reply:
+    """Send one request and read its body, mapping network failures and timeouts.
+
+    Every request goes through here: redirects are never followed, JSON bodies are
+    encoded with :func:`encode`, and the body read is capped. ``timeout`` bounds
+    the whole exchange and None means no total limit; the session's own timeout
+    is overridden, but connecting and waiting for response bytes stay bounded.
+    ``redact`` keeps the URL and the underlying exception out of any error, for
+    URLs that are credentials. Logs each outcome at DEBUG, never bodies or URLs.
     """
     start = time.monotonic()
+    failure: str | None = None
     try:
         async with asyncio.timeout(timeout):
-            response = await request
-            reply = Reply(response.status, await read_body(response), response.headers)
+            response = await session.request(
+                method,
+                url,
+                params=params,
+                json=None if json is None else encode(json),
+                data=data,
+                headers=headers,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(
+                    total=None, sock_connect=SOCK_CONNECT_TIMEOUT, sock_read=SOCK_READ_TIMEOUT
+                ),
+            )
+            try:
+                body = await read_body(response, context)
+            finally:
+                response.release()
+            reply = Reply(response.status, body, response.headers)
     except (TimeoutError, aiohttp.ClientError) as err:
-        _LOGGER.debug(
-            "%s failed after %.2fs: %s", context, time.monotonic() - start, type(err).__name__
-        )
-        raise TripsyConnectionError(f"Could not reach Tripsy ({context})") from err
+        failure = _failure(err, redact)
+        _LOGGER.debug("%s failed after %.2fs: %s", context, time.monotonic() - start, failure)
+        if not redact:
+            raise TripsyConnectionError(f"Could not reach Tripsy ({context}): {failure}") from err
+    if failure is not None:
+        # Raised outside the except block, so not even __context__ holds the URL.
+        raise TripsyConnectionError(f"{context} failed: {failure}")
     _LOGGER.debug("%s -> HTTP %s in %.2fs", context, reply.status, time.monotonic() - start)
     return reply

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -22,6 +23,8 @@ from aiotripsy.models import (
     UploadTicket,
     User,
     UserSummary,
+    _Placement,
+    _TripsyModel,
 )
 
 from . import payloads
@@ -342,3 +345,31 @@ def test_placement_ignores_entries_without_an_id() -> None:
     document = Document.from_dict({"id": 1, "hostings": [101, "junk", {"name": "x"}, True]})
 
     assert document.hosting_ids == [101]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"id": 1, "hidden": "false"},  # would read as True
+        {"id": True},
+        {"id": 1.5},
+        {"id": "7"},
+        {"id": 1, "owner": True},  # would read as user 1
+    ],
+    ids=["string bool", "bool id", "float id", "string id", "bool owner"],
+)
+def test_wrongly_typed_scalars_are_rejected_not_coerced(data: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="invalid value"):
+        Trip.from_dict(data)
+
+
+def test_placement_fields_come_from_the_mixin() -> None:
+    @dataclass(frozen=True, kw_only=True)
+    class Attached(_Placement, _TripsyModel):
+        id: int
+
+    attached = Attached.from_dict({"id": 1, "hostings": [{"id": 4}]})
+
+    assert attached.hosting_ids == [4]
+    assert attached.activity_ids == []
+    assert attached.transportation_ids == []

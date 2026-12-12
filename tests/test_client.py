@@ -296,3 +296,11 @@ async def test_login_unexpected_status_raises_response_error(
         await async_login(session, "a", "b", host=fake.url)
 
     assert err.value.status == 404
+
+
+@pytest.mark.parametrize("max_pages", [0, -1])
+async def test_max_pages_must_allow_at_least_one_page(
+    session: aiohttp.ClientSession, max_pages: int
+) -> None:
+    with pytest.raises(ValueError, match="max_pages"):
+        TripsyClient(TokenAuth(session, "t"), max_pages=max_pages)

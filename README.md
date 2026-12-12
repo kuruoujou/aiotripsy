@@ -70,7 +70,7 @@ document = await client.async_upload_document(
 link = await client.async_get_document_download(document.id)  # short-lived URL
 ```
 
-`async_upload_document` prepares the upload, sends the bytes to storage, then attaches the file. Your Tripsy token is never sent to the storage server. Sending the bytes has its own `upload_timeout` (5 minutes by default; `None` for no limit), separate from the client's per-request timeout. Reading or changing documents needs a Tripsy Pro trip owner.
+`async_upload_document` prepares the upload, sends the bytes to storage, then attaches the file. Your Tripsy token is never sent to the storage server. Sending the bytes has its own `upload_timeout` (5 minutes by default), separate from the client's per-request timeout. `None` removes the total limit, but connecting still times out after 30 seconds, and waiting for the storage server's reply after 60 seconds of silence. Upload URLs must be HTTPS; plain HTTP is accepted only to `localhost`, for local test servers. Reading or changing documents needs a Tripsy Pro trip owner.
 
 Move a document with exactly one destination, such as `async_move_document(document.id, to_hosting_id=102)`.
 
@@ -96,7 +96,7 @@ The token is fetched before each request, outside aiotripsy's error mapping, so 
 
 ### Incremental sync
 
-List methods follow pagination up to `max_pages` pages of 100 (50 by default, set on `TripsyClient`) and raise `TripsyResponseError` past that rather than return a partial list.
+List methods follow pagination up to `max_pages` pages of 100 (50 by default, at least 1, set on `TripsyClient`) and raise `TripsyResponseError` past that rather than return a partial list.
 
 List methods for trips, items, documents and booking emails take `updated_since`. Tripsy subtracts two days from it server-side, so results overlap with earlier polls: merge them by `id`. Deletions are fetched separately:
 
@@ -137,16 +137,18 @@ Not wrapped, on purpose:
 | Exception | Meaning |
 | --- | --- |
 | `TripsyAuthenticationError` | Token or credentials rejected (HTTP 401, or a failed login) |
-| `TripsyConnectionError` | Network failure, timeout or HTTP 5xx; usually transient. `.status` is set for 5xx |
-| `TripsyRateLimitError` | Tripsy is throttling you (HTTP 429). A `TripsyConnectionError`; `.retry_after` holds the seconds to wait, or `None` |
-| `TripsyValidationError` | Tripsy rejected the data (HTTP 400); `.errors` holds its field errors |
+| `TripsyConnectionError` | Network failure, timeout or HTTP 5xx; usually transient. `.status` is set for 5xx, and the message names the failure, such as `ClientConnectorCertificateError` |
+| `TripsyRateLimitError` | Tripsy is throttling you (HTTP 429). A `TripsyConnectionError`; `.retry_after` holds the seconds to wait (at most a day), or `None` if Tripsy didn't say or sent something unreadable |
+| `TripsyValidationError` | Tripsy rejected the data (HTTP 400); `.errors` maps field names, or `non_field_errors`, to messages |
 | `TripsyForbiddenError` | Not allowed (HTTP 403), including documents without Tripsy Pro |
 | `TripsyNotFoundError` | Missing, deleted or not yours (HTTP 404) |
 | `TripsyResponseError` | Any other error status, an unexpected redirect, a failed storage upload, or a response that couldn't be parsed |
 
-The validation, forbidden and not-found errors are subclasses of `TripsyResponseError`, and everything inherits from `TripsyError`. Response and authentication errors carry `.status` and the parsed `.body`; for a 403, `body["detail"]` says whether the problem is membership or a missing Pro subscription. Messages name the request, such as `GET /v1/me: HTTP 404 ('Not found.')`, and quote at most 200 characters of Tripsy's explanation.
+The validation, forbidden and not-found errors are subclasses of `TripsyResponseError`, and everything inherits from `TripsyError`. Response and authentication errors carry `.status` and the parsed `.body`, including those aiotripsy reclassifies: a failed login (400, or 403 for a blocked account), a bad verification link and a rejected extra email address; for a 403, `body["detail"]` says whether the problem is membership or a missing Pro subscription. Messages name the request, such as `GET /v1/me: HTTP 404 ('Not found.')`, and quote at most 200 characters of Tripsy's explanation.
 
-A malformed response raises `TripsyResponseError` rather than being skipped or crashing the parser. Passing an ID that isn't an integer raises `ValueError`, and passing a `datetime` for a trip's `starts_at` or `ends_at` raises `TypeError`; both happen before any request is sent.
+Timeouts are aiotripsy's own: the `timeout` on `TripsyClient` and on each public helper replaces your session's `ClientTimeout` for that request, so a short session timeout doesn't cut them off.
+
+A malformed response raises `TripsyResponseError` rather than being skipped or crashing the parser. That includes a true/false or integer field holding another type, which is rejected rather than coerced, and a response larger than 32 MiB. Passing an ID that isn't an integer raises `ValueError`, and passing a `datetime` for a trip's `starts_at` or `ends_at` raises `TypeError`; both happen before any request is sent.
 
 Redirects are never followed, so request bodies such as passwords only go to the host you configured.
 

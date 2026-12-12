@@ -17,6 +17,7 @@ from aiotripsy import (
     async_upload_to_storage,
 )
 from aiotripsy.const import DEFAULT_TIMEOUT
+from aiotripsy.public import _storage_url
 
 from .conftest import FakeTripsy
 from .payloads import DOCUMENT
@@ -246,6 +247,8 @@ async def test_storage_upload_defaults_to_a_longer_timeout_than_api_calls() -> N
     "url",
     [
         "ftp://storage.example/key?sig=SIGNATURE",
+        "http://storage.example/key?sig=SIGNATURE",  # documents would cross the network in clear
+        "http://192.168.1.1/key?sig=SIGNATURE",
         "https:///key?sig=SIGNATURE",
         "nonsense SIGNATURE",
         "https://[::1/key?sig=SIGNATURE",
@@ -288,3 +291,16 @@ async def test_upload_to_an_item_checks_the_trip_id_before_uploading(
         )
 
     assert fake.requests == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://bucket.s3.amazonaws.com/key?sig=x",
+        "http://127.0.0.1:9000/key",
+        "http://localhost:9000/key",
+        "http://[::1]:9000/key",
+    ],
+)
+def test_storage_urls_must_be_https_unless_they_stay_on_this_machine(url: str) -> None:
+    assert str(_storage_url(url)) == url

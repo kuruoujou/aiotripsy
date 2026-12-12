@@ -14,12 +14,11 @@ from urllib.parse import urlencode
 
 from ._http import (
     check_id,
-    encode,
     format_datetime,
     parse_model,
     raise_for_status,
+    request,
     require_json,
-    send,
 )
 from .auth import AbstractAuth
 from .const import DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT
@@ -126,6 +125,8 @@ class TripsyClient:
         max_pages: int = DEFAULT_MAX_PAGES,
     ) -> None:
         """Create a client using the given auth provider."""
+        if max_pages < 1:
+            raise ValueError(f"max_pages must be at least 1, got {max_pages}")
         self.auth = auth
         self._timeout = timeout
         self._max_pages = max_pages
@@ -146,15 +147,16 @@ class TripsyClient:
         # Fetch the token first: refreshing it is the auth provider's business, and
         # its errors must not be reported as Tripsy connection failures.
         headers = {**await self.auth.async_auth_headers(), "Accept": "application/json"}
-        request = self.auth.session.request(
+        reply = await request(
+            self.auth.session,
             method,
             f"{self.auth.host}{path}",
-            params=dict(params) if params else None,
-            json=None if json is None else encode(json),
+            params=params or None,
+            json=json,
             headers=headers,
-            allow_redirects=False,
+            timeout=self._timeout,
+            context=context,
         )
-        reply = await send(request, self._timeout, context)
         raise_for_status(reply, context)
         return require_json(reply.body, reply.status, context)
 
@@ -268,7 +270,7 @@ class TripsyClient:
                 raise
             reason = str(body.get("error", "rejected"))[:100]
             raise TripsyValidationError(
-                f"POST /v1/emails/add: rejected ({reason!r})", err.status, body, body
+                f"POST /v1/emails/add: rejected ({reason!r})", err.status, {"email": [reason]}, body
             ) from err
 
     async def async_delete_email(self, email_id: int) -> None:

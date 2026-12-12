@@ -17,6 +17,8 @@ jobs:
     # pinned by hash in build-constraints.txt.
     needs: checks
     runs-on: ubuntu-latest
+    outputs:
+      digests: ${{ steps.digests.outputs.digests }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -25,6 +27,7 @@ jobs:
         with:
           version: "0.13.14"
           python-version: "3.13"
+          enable-cache: false  # never restore a cache saved by a job that ran dev tooling
       - name: Check the tag matches the package version
         env:
           TAG: ${{ github.event.release.tag_name }}
@@ -35,6 +38,11 @@ jobs:
             exit 1
           fi
       - run: uv build --build-constraints build-constraints.txt --require-hashes
+      - name: Record the distributions' digests
+        id: digests
+        run: |
+          cd dist
+          echo "digests=$(sha256sum -- * | base64 -w0)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: dist
@@ -72,7 +80,18 @@ jobs:
         with:
           name: dist
           path: dist/
+      - name: Check the files are exactly what the build job produced
+        # test-wheel ran dev dependencies with access to the artifact store, so the
+        # artifact is only trusted if it matches the digests build recorded.
+        env:
+          DIGESTS: ${{ needs.build.outputs.digests }}
+        run: |
+          cd dist
+          echo "$DIGESTS" | base64 -d > ../SHA256SUMS
+          sha256sum --check --strict ../SHA256SUMS
+          diff <(ls -1 | sort) <(awk '{print $2}' ../SHA256SUMS | sort)
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
         with:
           version: "0.13.14"
+          enable-cache: false
       - run: uv publish --trusted-publishing always dist/*

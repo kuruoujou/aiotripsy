@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 import aiohttp
 
-from ._http import raise_for_status, require_json, send
+from ._http import raise_for_status, request, require_json
 from .const import DEFAULT_TIMEOUT, OAUTH_URL
 from .exceptions import TripsyResponseError
 
@@ -35,13 +35,15 @@ async def async_register_client(
         "token_endpoint_auth_method": "none",
     }
     context = f"POST {REGISTER_PATH}"
-    request = session.post(
+    reply = await request(
+        session,
+        "POST",
         f"{host.rstrip('/')}{REGISTER_PATH}",
         json=payload,
         headers={"Accept": "application/json"},
-        allow_redirects=False,
+        timeout=timeout,
+        context=context,
     )
-    reply = await send(request, timeout, context)
     raise_for_status(reply, context)
     data = require_json(reply.body, reply.status, context)
     client_id = data.get("client_id") if isinstance(data, dict) else None

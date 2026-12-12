@@ -31,6 +31,20 @@ def _parse_datetime(value: str) -> datetime | None:
 _ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,3}")
 
 
+def _strict_bool(value: object) -> bool:
+    # mashumaro's default is bool(value), which reads "false" as True.
+    if not isinstance(value, bool):
+        raise ValueError(f"expected true or false, got {type(value).__name__}")
+    return value
+
+
+def _strict_int(value: object) -> int:
+    # mashumaro's default is int(value), which turns True into 1 and 1.5 into 1.
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"expected an integer, got {type(value).__name__}")
+    return value
+
+
 def _parse_date(value: str) -> date | None:
     if not value:  # treat "" like the datetime fields do
         return None
@@ -62,6 +76,8 @@ class _TripsyModel(DataClassDictMixin):
         serialization_strategy = {  # noqa: RUF012
             datetime: {"deserialize": _parse_datetime},
             date: {"deserialize": _parse_date},
+            bool: {"deserialize": _strict_bool},
+            int: {"deserialize": _strict_int},
         }
 
     @classmethod
@@ -69,7 +85,7 @@ class _TripsyModel(DataClassDictMixin):
         # Treat explicit nulls like missing keys so field defaults apply.
         cleaned = {key: value for key, value in d.items() if value is not None}
         for name in cls._user_fields:
-            if isinstance(cleaned.get(name), int):
+            if isinstance(cleaned.get(name), int):  # True becomes {"id": True}, then fails
                 cleaned[name] = {"id": cleaned[name]}
         return cleaned
 
@@ -432,12 +448,13 @@ class EmailAttachment(_TripsyModel):
     content_transfer_encoding: str | None = None
 
 
+@dataclass(frozen=True, kw_only=True)
 class _Placement:
     """Which itinerary items an email or document is attached to."""
 
-    activities: list[Any]
-    hostings: list[Any]
-    transportations: list[Any]
+    activities: list[Any] = field(default_factory=list)
+    hostings: list[Any] = field(default_factory=list)
+    transportations: list[Any] = field(default_factory=list)
 
     @property
     def activity_ids(self) -> list[int]:
@@ -488,9 +505,6 @@ class BookingEmail(_Placement, _TripsyModel):
     body_preview: str = field(default="", repr=False)
     content: str | None = field(default=None, repr=False)
     attachments: list[EmailAttachment] = field(default_factory=list)
-    activities: list[Any] = field(default_factory=list)
-    hostings: list[Any] = field(default_factory=list)
-    transportations: list[Any] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -514,9 +528,6 @@ class Document(_Placement, _TripsyModel):
     temp_read_url: str | None = field(default=None, repr=False)  # signed URL
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    activities: list[Any] = field(default_factory=list)
-    hostings: list[Any] = field(default_factory=list)
-    transportations: list[Any] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)

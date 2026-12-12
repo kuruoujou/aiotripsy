@@ -8,7 +8,7 @@ from urllib.parse import quote
 import aiohttp
 from yarl import URL
 
-from ._http import check_id, describe, parse_model, raise_for_status, require_json, send
+from ._http import check_id, describe, parse_model, raise_for_status, request, require_json
 from .const import API_URL, DEFAULT_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT
 from .exceptions import (
     TripsyAuthenticationError,
@@ -29,16 +29,20 @@ async def _public_request(
     json: Any = None,
     timeout: float,
     expect_json: bool = True,
+    context: str | None = None,
+    redact: bool = False,
 ) -> Any:
-    request = session.request(
+    context = context or f"{method} {path}"
+    reply = await request(
+        session,
         method,
         f"{host.rstrip('/')}{path}",
         json=json,
         headers={"Accept": "application/json"},
-        allow_redirects=False,
+        timeout=timeout,
+        context=context,
+        redact=redact,
     )
-    context = f"{method} {path}"
-    reply = await send(request, timeout, context)
     raise_for_status(reply, context)
     return require_json(reply.body, reply.status, context) if expect_json else None
 
@@ -59,8 +63,10 @@ async def async_login(
     try:
         data = await _public_request(session, "POST", host, "/auth", json=body, timeout=timeout)
     except (TripsyValidationError, TripsyForbiddenError) as err:
-        # Tripsy answers wrong credentials with 400.
-        raise TripsyAuthenticationError("Tripsy rejected the credentials") from err
+        # Tripsy answers wrong credentials with 400; 403 is a blocked account.
+        raise TripsyAuthenticationError(
+            f"Tripsy rejected the credentials (HTTP {err.status})", err.status, err.body
+        ) from err
     token = data.get("token") if isinstance(data, dict) else None
     if not isinstance(token, str) or not token:
         raise TripsyResponseError("Login response did not contain a token")
@@ -135,10 +141,22 @@ async def async_verify_email(
     Raises ``TripsyValidationError`` if the hash is invalid.
     """
     path = f"/v1/emails/{quote(verification_hash, safe='')}/verify"
+    # The hash proves ownership of the address, so it stays out of logs and errors.
     try:
-        await _public_request(session, "GET", host, path, timeout=timeout, expect_json=False)
+        await _public_request(
+            session,
+            "GET",
+            host,
+            path,
+            timeout=timeout,
+            expect_json=False,
+            context="GET /v1/emails/…/verify",
+            redact=True,
+        )
     except TripsyAuthenticationError as err:
-        raise TripsyValidationError("Invalid email verification link", 401) from err
+        raise TripsyValidationError(
+            "Invalid email verification link", err.status, body=err.body
+        ) from err
 
 
 async def async_prepare_public_upload(
@@ -168,16 +186,23 @@ async def async_prepare_public_upload(
     return parse_model(UploadTicket, data, "/v1/storage/uploads")
 
 
-def _storage_url(value: str) -> URL:
-    """Parse an upload URL, refusing anything but absolute HTTP(S).
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
-    The URL is a credential, so it stays out of the error and its traceback.
+
+def _storage_url(value: str) -> URL:
+    """Parse an upload URL, refusing anything but HTTPS or HTTP to this machine.
+
+    Uploads are often passports and tickets, so they never cross a network in the
+    clear. The URL is a credential, so it stays out of the error and its traceback.
     """
     try:
         url = URL(value)
     except (TypeError, ValueError):
         url = None
-    if url is None or url.scheme not in ("http", "https") or not url.host:
+    if url is None or not (
+        (url.scheme == "https" and url.host)
+        or (url.scheme == "http" and url.host in _LOOPBACK_HOSTS)
+    ):
         raise TripsyResponseError("Storage upload ticket has an unusable upload URL")
     return url
 
@@ -200,8 +225,16 @@ async def async_upload_to_storage(
     if method not in ("PUT", "POST"):
         raise TripsyResponseError(f"Storage upload ticket has unsupported method {method!r}")
     url = _storage_url(ticket.upload_url)
-    request = session.request(method, url, data=data, headers=ticket.headers, allow_redirects=False)
-    status, body, _ = await send(request, timeout, "storage upload")
+    status, body, _ = await request(
+        session,
+        method,
+        url,
+        data=data,
+        headers=ticket.headers,
+        timeout=timeout,
+        context="storage upload",
+        redact=True,
+    )
     if status >= 500:
         raise TripsyConnectionError(f"storage upload: HTTP {status}{describe(body)}", status)
     if status >= 300:

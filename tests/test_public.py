@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Awaitable
+from typing import Any
+
 import aiohttp
 import pytest
 
@@ -174,3 +178,35 @@ async def test_signup_with_unexpected_response_raises(
 
     with pytest.raises(TripsyResponseError):
         await async_signup(session, "a@example.com", "pw", host=fake.url)
+
+
+async def test_verification_hash_stays_out_of_logs_and_errors(
+    session: aiohttp.ClientSession, fake: FakeTripsy, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="aiotripsy")
+    fake.add("GET", "/v1/emails/SECRETHASH/verify", status=404, json_body={"detail": "x"})
+
+    with pytest.raises(TripsyResponseError) as err:
+        await async_verify_email(session, "SECRETHASH", host=fake.url)
+
+    assert "SECRETHASH" not in str(err.value)
+    assert "SECRETHASH" not in caplog.text
+
+
+async def test_unreachable_verification_does_not_leak_the_hash(
+    session: aiohttp.ClientSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def timeout(*args: Any, **kwargs: Any) -> Awaitable[aiohttp.ClientResponse]:
+        async def fail() -> aiohttp.ClientResponse:
+            raise aiohttp.ConnectionTimeoutError(f"Connection timeout to host {args[1]}")
+
+        return fail()
+
+    monkeypatch.setattr(session, "request", timeout)
+
+    with pytest.raises(TripsyConnectionError) as err:
+        await async_verify_email(session, "SECRETHASH", host="http://127.0.0.1:1")
+
+    assert "SECRETHASH" not in str(err.value)
+    assert err.value.__cause__ is None
+    assert err.value.__context__ is None
