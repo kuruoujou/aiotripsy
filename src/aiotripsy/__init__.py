@@ -17,6 +17,7 @@ from .exceptions import (
     TripsyError,
     TripsyForbiddenError,
     TripsyNotFoundError,
+    TripsyRateLimitError,
     TripsyResponseError,
     TripsyValidationError,
 )
@@ -110,6 +111,7 @@ __all__ = [
     "TripsyError",
     "TripsyForbiddenError",
     "TripsyNotFoundError",
+    "TripsyRateLimitError",
     "TripsyResponseError",
     "TripsyValidationError",
     "UploadTicket",

@@ -21,6 +21,7 @@ classifiers = [
 dependencies = [
     "aiohttp>=3.10",
     "mashumaro>=3.13",
+    "yarl>=1.17",  # already required by aiohttp; used directly for upload URLs
 ]
 
 [project.urls]

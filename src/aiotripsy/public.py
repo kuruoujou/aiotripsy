@@ -6,9 +6,10 @@ from typing import Any
 from urllib.parse import quote
 
 import aiohttp
+from yarl import URL
 
 from ._http import check_id, describe, parse_model, raise_for_status, require_json, send
-from .const import API_URL, DEFAULT_TIMEOUT
+from .const import API_URL, DEFAULT_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT
 from .exceptions import (
     TripsyAuthenticationError,
     TripsyConnectionError,
@@ -30,14 +31,16 @@ async def _public_request(
     expect_json: bool = True,
 ) -> Any:
     request = session.request(
-        method, f"{host.rstrip('/')}{path}", json=json, headers={"Accept": "application/json"}
+        method,
+        f"{host.rstrip('/')}{path}",
+        json=json,
+        headers={"Accept": "application/json"},
+        allow_redirects=False,
     )
     context = f"{method} {path}"
-    status, body = await send(request, timeout, context)
-    if status == 401:
-        raise TripsyAuthenticationError(f"{context}: Tripsy refused the request")
-    raise_for_status(status, body, context)
-    return require_json(body, status, context) if expect_json else None
+    reply = await send(request, timeout, context)
+    raise_for_status(reply, context)
+    return require_json(reply.body, reply.status, context) if expect_json else None
 
 
 async def async_login(
@@ -165,12 +168,26 @@ async def async_prepare_public_upload(
     return parse_model(UploadTicket, data, "/v1/storage/uploads")
 
 
+def _storage_url(value: str) -> URL:
+    """Parse an upload URL, refusing anything but absolute HTTP(S).
+
+    The URL is a credential, so it stays out of the error and its traceback.
+    """
+    try:
+        url = URL(value)
+    except (TypeError, ValueError):
+        url = None
+    if url is None or url.scheme not in ("http", "https") or not url.host:
+        raise TripsyResponseError("Storage upload ticket has an unusable upload URL")
+    return url
+
+
 async def async_upload_to_storage(
     session: aiohttp.ClientSession,
     ticket: UploadTicket,
     data: bytes,
     *,
-    timeout: float = DEFAULT_TIMEOUT,
+    timeout: float | None = DEFAULT_UPLOAD_TIMEOUT,
 ) -> None:
     """Send file bytes to the ticket's storage URL with exactly its headers.
 
@@ -182,10 +199,9 @@ async def async_upload_to_storage(
     method = ticket.method.upper()
     if method not in ("PUT", "POST"):
         raise TripsyResponseError(f"Storage upload ticket has unsupported method {method!r}")
-    request = session.request(
-        method, ticket.upload_url, data=data, headers=ticket.headers, allow_redirects=False
-    )
-    status, body = await send(request, timeout, "storage upload")
+    url = _storage_url(ticket.upload_url)
+    request = session.request(method, url, data=data, headers=ticket.headers, allow_redirects=False)
+    status, body, _ = await send(request, timeout, "storage upload")
     if status >= 500:
         raise TripsyConnectionError(f"storage upload: HTTP {status}{describe(body)}", status)
     if status >= 300:

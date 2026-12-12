@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from aiotripsy.models import (
     Activity,
+    AutomationEmail,
     BookingEmail,
     Category,
     Collaborator,
@@ -263,3 +266,79 @@ def test_every_owner_is_a_user_summary() -> None:
 def test_trip_collaborator_count_reads_either_field() -> None:
     assert Trip.from_dict({"id": 1, "collaborators": 3}).collaborators_count == 3
     assert Trip.from_dict({"id": 1, "collaborators_count": 2}).collaborators_count == 2
+
+
+def test_booking_secrets_stay_out_of_repr() -> None:
+    leg = Transportation.from_dict(
+        {"id": 1, "provider_reservation_code": "PNR123", "provider_url": "https://x/MAGIC"}
+    )
+    stay = Hosting.from_dict(payloads.HOSTING)
+    activity = Activity.from_dict({"id": 1, "provider_reservation_code": "ACT999"})
+    email = BookingEmail.from_dict(
+        {
+            "id": 1,
+            "content": "<a href='https://manage/MAGIC'>",
+            "body_preview": "Booking PREVIEW",
+            "attachments": [{"id": 2, "payload": "BASE64PASS"}],
+        }
+    )
+    inbox = AutomationEmail.from_dict({"id": 1, "content": "INBOX", "body_preview": "PEEK"})
+    link = Document.from_dict({"id": 1, "url": "https://share/LINKSECRET"})
+    ticket = UploadTicket.from_dict(
+        {"upload_url": "https://s3/x", "headers": {"x-amz-meta-receipt": "RECEIPT"}}
+    )
+
+    for model, secret in [
+        (leg, "PNR123"),
+        (leg, "MAGIC"),
+        (stay, "ABC123"),
+        (activity, "ACT999"),
+        (email, "MAGIC"),
+        (email, "PREVIEW"),
+        (email, "BASE64PASS"),
+        (inbox, "INBOX"),
+        (inbox, "PEEK"),
+        (link, "LINKSECRET"),
+        (ticket, "RECEIPT"),
+    ]:
+        assert secret not in repr(model)
+    assert leg.provider_reservation_code == "PNR123"
+
+
+def test_crafted_timezone_falls_back_to_utc() -> None:
+    leg = Transportation.from_dict(
+        {"id": 1, "departure_at": "2026-05-31T22:30:00Z", "departure_timezone": "a/" * 500 + "b"}
+    )
+
+    assert leg.departure_local is not None
+    assert leg.departure_local.utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize(
+    "name", ["America/Argentina/Buenos_Aires", "Etc/GMT+5", "America/Port-au-Prince", "EST5EDT"]
+)
+def test_real_timezone_names_still_localize(name: str) -> None:
+    activity = Activity.from_dict({"id": 1, "starts_at": "2026-06-03T09:00:00Z", "timezone": name})
+
+    assert activity.starts_local is not None
+    assert activity.starts_local.tzinfo == ZoneInfo(name)
+
+
+def test_empty_trip_dates_read_as_missing() -> None:
+    trip = Trip.from_dict({"id": 1, "starts_at": "", "ends_at": "2026-06-15"})
+
+    assert trip.starts_at is None
+    assert trip.ends_at == date(2026, 6, 15)
+    assert trip.dates is None
+
+
+def test_missing_times_have_no_local_time() -> None:
+    activity = Activity.from_dict({"id": 1, "timezone": "Europe/Rome"})
+
+    assert activity.starts_local is None
+
+
+def test_placement_ignores_entries_without_an_id() -> None:
+    document = Document.from_dict({"id": 1, "hostings": [101, "junk", {"name": "x"}, True]})
+
+    assert document.hosting_ids == [101]

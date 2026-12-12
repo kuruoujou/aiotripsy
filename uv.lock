@@ -157,6 +157,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
     { name = "mashumaro" },
+    { name = "yarl" },
 ]
 
 [package.dev-dependencies]
@@ -172,6 +173,7 @@ dev = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.10" },
     { name = "mashumaro", specifier = ">=3.13" },
+    { name = "yarl", specifier = ">=1.17" },
 ]
 
 [package.metadata.requires-dev]

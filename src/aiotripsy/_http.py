@@ -4,24 +4,39 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any
+from email.utils import parsedate_to_datetime
+from typing import Any, NamedTuple
 
 import aiohttp
 from mashumaro import DataClassDictMixin
 
 from .exceptions import (
+    TripsyAuthenticationError,
     TripsyConnectionError,
     TripsyForbiddenError,
     TripsyNotFoundError,
+    TripsyRateLimitError,
     TripsyResponseError,
     TripsyValidationError,
 )
 
+_LOGGER = logging.getLogger("aiotripsy")
+
 # Longest server-supplied text quoted in an exception message.
 MAX_DETAIL = 200
+
+
+class Reply(NamedTuple):
+    """A response's status, parsed body and headers."""
+
+    status: int
+    body: Any
+    headers: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -73,7 +88,7 @@ async def read_body(response: aiohttp.ClientResponse) -> Any:
         return None
     try:
         return json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: absurdly deep nesting
         return NonJson(text)
 
 
@@ -104,18 +119,38 @@ def _field_errors(body: Any) -> dict[str, Any]:
     return {}
 
 
-def raise_for_status(status: int, body: Any, context: str) -> None:
-    """Map 4xx and 5xx responses other than 401 to aiotripsy errors.
+def retry_after(headers: Mapping[str, str]) -> float | None:
+    """Return the seconds a ``Retry-After`` header asks for, or None."""
+    value = headers.get("Retry-After", "").strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
-    ``context`` names the request, such as ``"GET /v1/me"``.
+
+def raise_for_status(reply: Reply, context: str) -> None:
+    """Map redirects and error statuses to aiotripsy errors.
+
+    ``context`` names the request, such as ``"GET /v1/me"``. Redirects are never
+    followed, so a 3xx here is unexpected and raises ``TripsyResponseError``.
     """
-    if status < 400:
+    status, body = reply.status, reply.body
+    if status < 300:
         return
     message = f"{context}: HTTP {status}{describe(body)}"
+    if status == 429:
+        raise TripsyRateLimitError(message, status, retry_after(reply.headers))
     if status >= 500:
         raise TripsyConnectionError(message, status)
     if status == 400:
         raise TripsyValidationError(message, status, _field_errors(body), body)
+    if status == 401:
+        raise TripsyAuthenticationError(message, status, body)
     if status == 403:
         raise TripsyForbiddenError(message, status, body)
     if status == 404:
@@ -141,12 +176,22 @@ def parse_model[M: DataClassDictMixin](model: type[M], data: Any, context: str) 
 
 
 async def send(
-    request: Awaitable[aiohttp.ClientResponse], timeout: float, context: str
-) -> tuple[int, Any]:
-    """Await a request and read its body, mapping network failures and timeouts."""
+    request: Awaitable[aiohttp.ClientResponse], timeout: float | None, context: str
+) -> Reply:
+    """Await a request and read its body, mapping network failures and timeouts.
+
+    ``timeout`` covers sending the request and reading the whole response; None
+    means no limit. Logs each request's outcome at DEBUG, never its body.
+    """
+    start = time.monotonic()
     try:
         async with asyncio.timeout(timeout):
             response = await request
-            return response.status, await read_body(response)
+            reply = Reply(response.status, await read_body(response), response.headers)
     except (TimeoutError, aiohttp.ClientError) as err:
+        _LOGGER.debug(
+            "%s failed after %.2fs: %s", context, time.monotonic() - start, type(err).__name__
+        )
         raise TripsyConnectionError(f"Could not reach Tripsy ({context})") from err
+    _LOGGER.debug("%s -> HTTP %s in %.2fs", context, reply.status, time.monotonic() - start)
+    return reply

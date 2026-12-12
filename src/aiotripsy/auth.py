@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
 
 import aiohttp
 
@@ -31,13 +30,15 @@ class AbstractAuth(ABC):
     async def async_get_access_token(self) -> str:
         """Return a valid access token."""
 
-    async def request(self, method: str, path: str, **kwargs: Any) -> aiohttp.ClientResponse:
-        """Make an authenticated request. ``path`` is relative to the API host."""
+    async def async_auth_headers(self) -> dict[str, str]:
+        """Return the ``Authorization`` header for one request.
+
+        Exceptions from :meth:`async_get_access_token` propagate unchanged, so a
+        provider can tell a revoked refresh token from a network failure. Raise
+        ``TripsyAuthenticationError`` there to signal that the user must sign in again.
+        """
         token = await self.async_get_access_token()
-        headers = dict(kwargs.pop("headers", None) or {})
-        headers["Authorization"] = f"{self.token_scheme} {token}"
-        headers.setdefault("Accept", "application/json")
-        return await self.session.request(method, f"{self.host}{path}", headers=headers, **kwargs)
+        return {"Authorization": f"{self.token_scheme} {token}"}
 
 
 class TokenAuth(AbstractAuth):

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Any, TypeVar
+from urllib.parse import urlencode
 
 from ._http import (
     check_id,
@@ -21,7 +22,7 @@ from ._http import (
     send,
 )
 from .auth import AbstractAuth
-from .const import DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT
+from .const import DEFAULT_MAX_PAGES, DEFAULT_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT
 from .exceptions import TripsyAuthenticationError, TripsyResponseError, TripsyValidationError
 from .fields import (
     ActivityFields,
@@ -138,22 +139,24 @@ class TripsyClient:
         *,
         params: Mapping[str, str] | None = None,
         json: Any = None,
-        rejected_with_401: bool = False,
     ) -> Any:
-        kwargs: dict[str, Any] = {}
-        if params:
-            kwargs["params"] = dict(params)
-        if json is not None:
-            kwargs["json"] = encode(json)
         context = f"{method} {path}"
-        status, body = await send(self.auth.request(method, path, **kwargs), self._timeout, context)
-        if status == 401:
-            if rejected_with_401 and isinstance(body, dict) and body.get("success") is False:
-                reason = str(body.get("error", "rejected"))[:100]
-                raise TripsyValidationError(f"{context}: rejected ({reason!r})", status, body, body)
-            raise TripsyAuthenticationError(f"{context}: Tripsy rejected the access token")
-        raise_for_status(status, body, context)
-        return require_json(body, status, context)
+        if params:
+            context += f"?{urlencode(params)}"
+        # Fetch the token first: refreshing it is the auth provider's business, and
+        # its errors must not be reported as Tripsy connection failures.
+        headers = {**await self.auth.async_auth_headers(), "Accept": "application/json"}
+        request = self.auth.session.request(
+            method,
+            f"{self.auth.host}{path}",
+            params=dict(params) if params else None,
+            json=None if json is None else encode(json),
+            headers=headers,
+            allow_redirects=False,
+        )
+        reply = await send(request, self._timeout, context)
+        raise_for_status(reply, context)
+        return require_json(reply.body, reply.status, context)
 
     async def _get(self, path: str, model: type[M]) -> M:
         return self._parse(await self._request("GET", path), model, path)
@@ -176,7 +179,10 @@ class TripsyClient:
             results.extend(self._results(data, path))
             if not data.get("next"):
                 return results
-        raise TripsyResponseError(f"{path} exceeded {self._max_pages} pages")
+        raise TripsyResponseError(
+            f"{path} has more than max_pages={self._max_pages} pages; "
+            "pass a larger max_pages to TripsyClient"
+        )
 
     @staticmethod
     def _results(data: Any, path: str) -> list[dict[str, Any]]:
@@ -253,7 +259,17 @@ class TripsyClient:
 
         Raises ``TripsyValidationError`` if the address is invalid or taken.
         """
-        await self._request("POST", "/v1/emails/add", json={"email": email}, rejected_with_401=True)
+        try:
+            await self._request("POST", "/v1/emails/add", json={"email": email})
+        except TripsyAuthenticationError as err:
+            # Tripsy rejects a bad or taken address with 401 and {"success": false}.
+            body = err.body
+            if not (isinstance(body, dict) and body.get("success") is False):
+                raise
+            reason = str(body.get("error", "rejected"))[:100]
+            raise TripsyValidationError(
+                f"POST /v1/emails/add: rejected ({reason!r})", err.status, body, body
+            ) from err
 
     async def async_delete_email(self, email_id: int) -> None:
         """Remove an extra email address. Unknown IDs also succeed."""
@@ -489,9 +505,10 @@ class TripsyClient:
             f"/v1/trip/{check_id(trip_id)}/expense/{check_id(expense_id)}", Expense
         )
 
-    async def async_create_expense(self, trip_id: int, fields: ExpenseFields) -> Expense | None:
+    async def async_create_expense(self, trip_id: int, fields: ExpenseFields) -> Expense:
         """Add an expense."""
-        return await self._create_item(trip_id, "expenses", fields, Expense)
+        path = f"/v1/trip/{check_id(trip_id)}/expenses"
+        return self._parse(await self._request("POST", path, json=fields), Expense, path)
 
     async def async_update_expense(
         self, trip_id: int, expense_id: int, fields: ExpenseFields
@@ -645,8 +662,12 @@ class TripsyClient:
         activity_id: int | None = None,
         hosting_id: int | None = None,
         transportation_id: int | None = None,
+        upload_timeout: float | None = DEFAULT_UPLOAD_TIMEOUT,
     ) -> Document:
         """Upload a file and attach it, in one call.
+
+        ``upload_timeout`` bounds sending the bytes to storage (None for no limit);
+        the client's own timeout still applies to the two Tripsy calls.
 
         If attaching fails after the upload, the error is raised and the uploaded
         bytes stay unattached until the ticket expires. To retry only the attach
@@ -654,8 +675,9 @@ class TripsyClient:
         :func:`async_upload_to_storage`, then :meth:`async_attach_document` with the
         ticket's ``object_key`` as ``url`` and its ``upload_token``.
         """
+        trip_id = check_id(trip_id)
         child = _child(activity_id, hosting_id, transportation_id)
-        parent_type, parent_id = child if child else ("trip", check_id(trip_id))
+        parent_type, parent_id = child if child else ("trip", trip_id)
         ticket = await self.async_prepare_upload(
             purpose="document",
             filename=filename,
@@ -664,7 +686,7 @@ class TripsyClient:
             parent_type=parent_type,
             parent_id=parent_id,
         )
-        await async_upload_to_storage(self.auth.session, ticket, data, timeout=self._timeout)
+        await async_upload_to_storage(self.auth.session, ticket, data, timeout=upload_timeout)
         fields: DocumentFields = {
             "url": ticket.object_key,
             "file_type": content_type,
@@ -683,30 +705,36 @@ class TripsyClient:
         )
 
     async def async_update_document(self, document_id: int, fields: DocumentMetadataFields) -> None:
-        """Change a document's title, description, thumbnail or favicon."""
+        """Change a document's title, description, thumbnail or favicon.
+
+        Tripsy answers with an empty body, so nothing is returned; fetch the
+        document again if you need its new state.
+        """
         await self._request("PATCH", f"/v1/documents/{check_id(document_id)}", json=fields)
 
     async def async_move_document(
         self,
         document_id: int,
         *,
-        trip_id: int | None = None,
-        activity_id: int | None = None,
-        hosting_id: int | None = None,
-        transportation_id: int | None = None,
+        to_trip_id: int | None = None,
+        to_activity_id: int | None = None,
+        to_hosting_id: int | None = None,
+        to_transportation_id: int | None = None,
     ) -> None:
         """Move a document to exactly one trip or item."""
+        path = f"/v1/documents/{check_id(document_id)}"
         body = _targets(
-            trip_id=trip_id,
-            activity_id=activity_id,
-            hosting_id=hosting_id,
-            transportation_id=transportation_id,
+            trip_id=to_trip_id,
+            activity_id=to_activity_id,
+            hosting_id=to_hosting_id,
+            transportation_id=to_transportation_id,
         )
         if len(body) != 1:
             raise ValueError(
-                "Pass exactly one of trip_id, activity_id, hosting_id and transportation_id"
+                "Pass exactly one of to_trip_id, to_activity_id, to_hosting_id and "
+                "to_transportation_id"
             )
-        await self._request("PATCH", f"/v1/documents/{check_id(document_id)}", json=body)
+        await self._request("PATCH", path, json=body)
 
     async def async_delete_document(
         self,

@@ -23,11 +23,6 @@ SINCE = datetime(2026, 3, 15, tzinfo=UTC)
 SINCE_PARAM = "2026-03-15T00:00:00Z"
 
 
-@pytest.fixture
-def client(session: aiohttp.ClientSession, fake: FakeTripsy) -> TripsyClient:
-    return TripsyClient(TokenAuth(session, "secret-token", host=fake.url))
-
-
 async def test_get_me_sends_token_header(client: TripsyClient, fake: FakeTripsy) -> None:
     fake.add("GET", "/v1/me", json_body=payloads.PROFILE)
 
@@ -218,7 +213,7 @@ async def test_pagination_stops_at_page_limit(
     fake.add("GET", "/v2/trips", query={"page": "2"}, json_body=endless)
     client = TripsyClient(TokenAuth(session, "t", host=fake.url), max_pages=2)
 
-    with pytest.raises(TripsyResponseError):
+    with pytest.raises(TripsyResponseError, match="max_pages=2"):
         await client.async_get_trips()
 
     assert len(fake.requests) == 2

@@ -36,12 +36,15 @@ async def async_register_client(
     }
     context = f"POST {REGISTER_PATH}"
     request = session.post(
-        f"{host.rstrip('/')}{REGISTER_PATH}", json=payload, headers={"Accept": "application/json"}
+        f"{host.rstrip('/')}{REGISTER_PATH}",
+        json=payload,
+        headers={"Accept": "application/json"},
+        allow_redirects=False,
     )
-    status, body = await send(request, timeout, context)
-    raise_for_status(status, body, context)
-    data = require_json(body, status, context)
+    reply = await send(request, timeout, context)
+    raise_for_status(reply, context)
+    data = require_json(reply.body, reply.status, context)
     client_id = data.get("client_id") if isinstance(data, dict) else None
     if not isinstance(client_id, str) or not client_id:
-        raise TripsyResponseError(f"{context}: response has no client_id", status, data)
+        raise TripsyResponseError(f"{context}: response has no client_id", reply.status, data)
     return client_id

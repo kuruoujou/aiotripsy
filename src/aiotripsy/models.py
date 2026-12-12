@@ -7,6 +7,7 @@ not publish response schemas, so parsing must survive additive API changes.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, tzinfo
 from typing import Any, ClassVar
@@ -25,8 +26,19 @@ def _parse_datetime(value: str) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+# IANA zone names, such as "America/Argentina/Buenos_Aires" or "Etc/GMT+5".
+# Checked before ZoneInfo, which can raise RecursionError on long crafted keys.
+_ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,3}")
+
+
+def _parse_date(value: str) -> date | None:
+    if not value:  # treat "" like the datetime fields do
+        return None
+    return date.fromisoformat(value)
+
+
 def _zone(name: str | None) -> tzinfo:
-    if not name:
+    if not name or len(name) > 64 or not _ZONE_NAME.fullmatch(name):
         return UTC
     try:
         return ZoneInfo(name)
@@ -49,6 +61,7 @@ class _TripsyModel(DataClassDictMixin):
     class Config(BaseConfig):
         serialization_strategy = {  # noqa: RUF012
             datetime: {"deserialize": _parse_datetime},
+            date: {"deserialize": _parse_date},
         }
 
     @classmethod
@@ -208,8 +221,8 @@ class Transportation(_TripsyModel):
     flight_aware_identifier: str | None = None
     automatic_updates: bool = False
     distance_meters: float | None = None
-    provider_url: str | None = None
-    provider_reservation_code: str | None = None
+    provider_url: str | None = field(default=None, repr=False)  # may be a manage-booking link
+    provider_reservation_code: str | None = field(default=None, repr=False)  # PNR
     provider_reservation_description: str | None = None
     price: float | None = None
     currency: str | None = None
@@ -259,7 +272,7 @@ class Hosting(_TripsyModel):
     website: str | None = None
     notes: str = ""
     provider_location_url: str | None = None
-    provider_reservation_code: str | None = None
+    provider_reservation_code: str | None = field(default=None, repr=False)  # PNR
     provider_reservation_description: str | None = None
     price: float | None = None
     currency: str | None = None
@@ -306,7 +319,7 @@ class Activity(_TripsyModel):
     phone: str | None = None
     website: str | None = None
     provider_location_url: str | None = None
-    provider_reservation_code: str | None = None
+    provider_reservation_code: str | None = field(default=None, repr=False)  # PNR
     provider_reservation_description: str | None = None
     price: float | None = None
     currency: str | None = None
@@ -410,7 +423,7 @@ class EmailAttachment(_TripsyModel):
 
     id: int
     filename: str = ""
-    payload: str | None = None
+    payload: str | None = field(default=None, repr=False)  # file contents, e.g. a boarding pass
     binary: bool = False
     mail_content_type: str | None = None
     content_id: str | None = None
@@ -454,8 +467,8 @@ class AutomationEmail(_TripsyModel):
     unique_parser_identifier: str | None = None
     date: datetime | None = None
     subject: str = ""
-    body_preview: str = ""
-    content: str | None = None
+    body_preview: str = field(default="", repr=False)
+    content: str | None = field(default=None, repr=False)
     attachments_count: int | None = None
     attachments: list[EmailAttachment] = field(default_factory=list)
 
@@ -472,8 +485,8 @@ class BookingEmail(_Placement, _TripsyModel):
     unique_parser_identifier: str | None = None
     date: datetime | None = None
     subject: str = ""
-    body_preview: str = ""
-    content: str | None = None
+    body_preview: str = field(default="", repr=False)
+    content: str | None = field(default=None, repr=False)
     attachments: list[EmailAttachment] = field(default_factory=list)
     activities: list[Any] = field(default_factory=list)
     hostings: list[Any] = field(default_factory=list)
@@ -495,7 +508,7 @@ class Document(_Placement, _TripsyModel):
     description: str | None = None
     owner: UserSummary | None = None
     file_type: str | None = None
-    url: str | None = None
+    url: str | None = field(default=None, repr=False)  # link documents may be share links
     thumb_url: str | None = None
     favicon_url: str | None = None
     temp_read_url: str | None = field(default=None, repr=False)  # signed URL
@@ -527,7 +540,7 @@ class UploadTicket(_TripsyModel):
 
     upload_url: str = field(repr=False)  # presigned URL
     method: str = "PUT"
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict, repr=False)  # may carry a receipt
     object_key: str = ""
     bucket: str | None = None
     purpose: str = ""

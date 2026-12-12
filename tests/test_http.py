@@ -5,11 +5,9 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
-import aiohttp
 import pytest
 
 from aiotripsy import (
-    TokenAuth,
     TripsyAuthenticationError,
     TripsyClient,
     TripsyConnectionError,
@@ -21,11 +19,6 @@ from aiotripsy import (
 
 from .conftest import FakeTripsy
 from .payloads import TRIP
-
-
-@pytest.fixture
-def client(session: aiohttp.ClientSession, fake: FakeTripsy) -> TripsyClient:
-    return TripsyClient(TokenAuth(session, "secret-token", host=fake.url))
 
 
 async def test_validation_error_keeps_field_errors(client: TripsyClient, fake: FakeTripsy) -> None:
@@ -302,3 +295,54 @@ async def test_datetime_for_a_trip_date_is_rejected(
         await call(client, fields)
 
     assert fake.requests == []
+
+
+async def test_deeply_nested_json_is_a_response_error(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    fake.add("GET", "/v1/me", text="[" * 100_000)
+
+    with pytest.raises(TripsyResponseError):
+        await client.async_get_me()
+
+
+async def test_unknown_charset_still_maps_by_status(client: TripsyClient, fake: FakeTripsy) -> None:
+    fake.add(
+        "GET",
+        "/v1/me",
+        status=404,
+        body=b"gone",
+        headers={"Content-Type": "text/plain; charset=bogus"},
+    )
+
+    with pytest.raises(TripsyNotFoundError, match="gone"):
+        await client.async_get_me()
+
+
+@pytest.mark.parametrize(
+    ("body", "errors"),
+    [("Bad request.", {"non_field_errors": ["Bad request."]}), (None, {})],
+    ids=["bare string", "no body"],
+)
+async def test_validation_errors_without_field_names(
+    client: TripsyClient, fake: FakeTripsy, body: str | None, errors: dict[str, Any]
+) -> None:
+    if body is None:
+        fake.add("POST", "/v1/trips", status=400, text="")
+    else:
+        fake.add("POST", "/v1/trips", status=400, json_body=body)
+
+    with pytest.raises(TripsyValidationError) as err:
+        await client.async_create_trip({"name": "x"})
+
+    assert err.value.errors == errors
+
+
+async def test_create_expense_requires_the_created_expense(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    # Expenses have no internal_identifier, so an empty 200 is not a duplicate.
+    fake.add("POST", "/v1/trip/42/expenses", text="")
+
+    with pytest.raises(TripsyResponseError):
+        await client.async_create_expense(42, {"title": "Dinner"})

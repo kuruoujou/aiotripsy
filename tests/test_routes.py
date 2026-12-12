@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
 
-import aiohttp
 import pytest
 
 from aiotripsy import (
@@ -24,7 +23,6 @@ from aiotripsy import (
     Expense,
     Favorite,
     Hosting,
-    TokenAuth,
     Transportation,
     Trip,
     TripsyClient,
@@ -571,7 +569,7 @@ ROUTES = [
     ),
     Route(
         "move_document",
-        lambda c: c.async_move_document(55, activity_id=202),
+        lambda c: c.async_move_document(55, to_activity_id=202),
         "PATCH",
         "/v1/documents/55",
         sent={"activity_id": 202},
@@ -632,11 +630,6 @@ ROUTES = [
         check=lambda r: isinstance(r, UploadTicket) and r.public_url is not None,
     ),
 ]
-
-
-@pytest.fixture
-def client(session: aiohttp.ClientSession, fake: FakeTripsy) -> TripsyClient:
-    return TripsyClient(TokenAuth(session, "secret-token", host=fake.url))
 
 
 @pytest.mark.parametrize("route", ROUTES, ids=[route.id for route in ROUTES])

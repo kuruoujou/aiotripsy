@@ -49,7 +49,7 @@ await client.async_update_trip(trip.id, {"description": "Summer vacation"})
 await client.async_move_activity(trip.id, activity_id, to_trip_id=other_trip.id)
 ```
 
-Updates use `PATCH`, so only the fields you pass change. Create methods return `None` when Tripsy reports a duplicate `internal_identifier` (or category slug) instead of creating a second copy.
+Updates use `PATCH`, so only the fields you pass change. Creating a trip, leg, stay, activity or category returns `None` when Tripsy reports a duplicate `internal_identifier` (or category slug) instead of creating a second copy; the other create methods always return the new object. Moves and `async_update_document` return `None` because Tripsy answers them with an empty body.
 
 ### Documents and booking emails
 
@@ -70,7 +70,9 @@ document = await client.async_upload_document(
 link = await client.async_get_document_download(document.id)  # short-lived URL
 ```
 
-`async_upload_document` prepares the upload, sends the bytes to storage, then attaches the file. Your Tripsy token is never sent to the storage server. Reading or changing documents needs a Tripsy Pro trip owner.
+`async_upload_document` prepares the upload, sends the bytes to storage, then attaches the file. Your Tripsy token is never sent to the storage server. Sending the bytes has its own `upload_timeout` (5 minutes by default; `None` for no limit), separate from the client's per-request timeout. Reading or changing documents needs a Tripsy Pro trip owner.
+
+Move a document with exactly one destination, such as `async_move_document(document.id, to_hosting_id=102)`.
 
 ### Without signing in
 
@@ -90,7 +92,11 @@ class MyOAuth(AbstractAuth):
         return self._oauth_session.token["access_token"]
 ```
 
+The token is fetched before each request, outside aiotripsy's error mapping, so exceptions from `async_get_access_token` reach your code unchanged. That lets you tell a revoked refresh token from a network failure; raise `TripsyAuthenticationError` there if the user has to sign in again.
+
 ### Incremental sync
+
+List methods follow pagination up to `max_pages` pages of 100 (50 by default, set on `TripsyClient`) and raise `TripsyResponseError` past that rather than return a partial list.
 
 List methods for trips, items, documents and booking emails take `updated_since`. Tripsy subtracts two days from it server-side, so results overlap with earlier polls: merge them by `id`. Deletions are fetched separately:
 
@@ -132,16 +138,31 @@ Not wrapped, on purpose:
 | --- | --- |
 | `TripsyAuthenticationError` | Token or credentials rejected (HTTP 401, or a failed login) |
 | `TripsyConnectionError` | Network failure, timeout or HTTP 5xx; usually transient. `.status` is set for 5xx |
+| `TripsyRateLimitError` | Tripsy is throttling you (HTTP 429). A `TripsyConnectionError`; `.retry_after` holds the seconds to wait, or `None` |
 | `TripsyValidationError` | Tripsy rejected the data (HTTP 400); `.errors` holds its field errors |
 | `TripsyForbiddenError` | Not allowed (HTTP 403), including documents without Tripsy Pro |
 | `TripsyNotFoundError` | Missing, deleted or not yours (HTTP 404) |
-| `TripsyResponseError` | Any other error status, a failed storage upload, or a response that couldn't be parsed |
+| `TripsyResponseError` | Any other error status, an unexpected redirect, a failed storage upload, or a response that couldn't be parsed |
 
-The validation, forbidden and not-found errors are subclasses of `TripsyResponseError`, and everything inherits from `TripsyError`. Response errors carry `.status` and the parsed `.body`; for a 403, `body["detail"]` says whether the problem is membership or a missing Pro subscription. Messages name the request, such as `GET /v1/me: HTTP 404 ('Not found.')`, and quote at most 200 characters of Tripsy's explanation.
+The validation, forbidden and not-found errors are subclasses of `TripsyResponseError`, and everything inherits from `TripsyError`. Response and authentication errors carry `.status` and the parsed `.body`; for a 403, `body["detail"]` says whether the problem is membership or a missing Pro subscription. Messages name the request, such as `GET /v1/me: HTTP 404 ('Not found.')`, and quote at most 200 characters of Tripsy's explanation.
 
 A malformed response raises `TripsyResponseError` rather than being skipped or crashing the parser. Passing an ID that isn't an integer raises `ValueError`, and passing a `datetime` for a trip's `starts_at` or `ends_at` raises `TypeError`; both happen before any request is sent.
 
-Signed URLs and upload tokens (`DocumentDownload.download_url`, `Document.temp_read_url`, `UploadTicket.upload_url` and `upload_token`) are left out of model `repr`s so they don't end up in logs. `dataclasses.asdict()` still includes them.
+Redirects are never followed, so request bodies such as passwords only go to the host you configured.
+
+Secrets are left out of model `repr`s so they don't end up in logs:
+
+- signed URLs and upload credentials: `DocumentDownload.download_url`, `Document.temp_read_url`, and `UploadTicket.upload_url`, `headers` and `upload_token`
+- booking references: `provider_reservation_code` on legs, stays and activities, and `Transportation.provider_url`
+- email contents: `content` and `body_preview` on booking and inbox emails, and `EmailAttachment.payload`
+- `Document.url`, which can be a share link
+- the profile's calendar feed and anonymous email identifiers
+
+`dataclasses.asdict()` and attribute access still include them.
+
+## Logging
+
+aiotripsy logs each request at `DEBUG` on the `aiotripsy` logger: method, path, query, status and elapsed time. It never logs bodies, tokens or storage URLs.
 
 ## Times
 
@@ -153,6 +174,12 @@ Timestamps are parsed as timezone-aware UTC `datetime`s. Legs, stays and activit
 uv sync
 uv run pytest --cov
 uv run ruff check . && uv run mypy
+```
+
+Release builds install hatchling and its dependencies by hash from `build-constraints.txt`. Regenerate it whenever `build-system.requires` changes:
+
+```bash
+echo "hatchling==1.33.0" | uv pip compile - --generate-hashes --universal --python-version 3.13 --no-header -o build-constraints.txt
 ```
 
 Tests run against a local fake Tripsy server (`tests/conftest.py`) with response bodies taken from the examples in Tripsy's API docs (`tests/payloads.py`). Scrub any real API response of personal data before adding it as a fixture.

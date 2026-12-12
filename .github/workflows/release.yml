@@ -8,8 +8,14 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
-    # Builds and tests without publishing rights; only the publish job can mint a PyPI token.
+    # A fresh job with no dev dependencies installed, so nothing from the test
+    # toolchain runs before the distributions are built. Build dependencies are
+    # pinned by hash in build-constraints.txt.
+    needs: checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -17,6 +23,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
         with:
+          version: "0.13.14"
           python-version: "3.13"
       - name: Check the tag matches the package version
         env:
@@ -27,19 +34,35 @@ jobs:
             echo "::error::Release tag $TAG does not match pyproject version $version"
             exit 1
           fi
-      - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run mypy
-      - run: uv run pytest --cov-fail-under=95 --cov
-      - run: uv build
+      - run: uv build --build-constraints build-constraints.txt --require-hashes
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: dist
           path: dist/
           if-no-files-found: error
 
-  publish:
+  test-wheel:
+    # Runs the test suite against the wheel that will be published.
     needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: dist
+          path: dist/
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
+        with:
+          version: "0.13.14"
+          python-version: "3.13"
+      - run: uv sync --locked --no-install-project
+      - run: uv pip install dist/*.whl
+      - run: uv run --no-sync pytest
+
+  publish:
+    needs: [build, test-wheel]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -50,4 +73,6 @@ jobs:
           name: dist
           path: dist/
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
+        with:
+          version: "0.13.14"
       - run: uv publish --trusted-publishing always dist/*

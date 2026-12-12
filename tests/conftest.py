@@ -13,6 +13,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from aiotripsy import TokenAuth, TripsyClient
+
 
 @dataclass
 class RecordedRequest:
@@ -84,11 +86,11 @@ class FakeTripsy:
             return web.Response(status=418, text="unmatched")
         if route.delay:
             await asyncio.sleep(route.delay)
+        headers = dict(route.headers or {})
+        # A Content-Type header can carry parameters, such as an odd charset.
+        content_type = None if "Content-Type" in headers else route.content_type
         return web.Response(
-            status=route.status,
-            body=route.body,
-            content_type=route.content_type,
-            headers=route.headers,
+            status=route.status, body=route.body, content_type=content_type, headers=headers
         )
 
 
@@ -111,3 +113,8 @@ async def fake() -> AsyncIterator[FakeTripsy]:
 async def session() -> AsyncIterator[aiohttp.ClientSession]:
     async with aiohttp.ClientSession() as client_session:
         yield client_session
+
+
+@pytest.fixture
+def client(session: aiohttp.ClientSession, fake: FakeTripsy) -> TripsyClient:
+    return TripsyClient(TokenAuth(session, "secret-token", host=fake.url))

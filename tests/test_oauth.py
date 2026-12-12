@@ -4,6 +4,7 @@ import aiohttp
 import pytest
 
 from aiotripsy import (
+    TripsyAuthenticationError,
     TripsyConnectionError,
     TripsyResponseError,
     TripsyValidationError,
@@ -118,3 +119,27 @@ async def test_register_client_reads_json_regardless_of_content_type(
         )
         == "abc"
     )
+
+
+async def test_register_client_unauthorized_raises_authentication_error(
+    session: aiohttp.ClientSession, fake: FakeTripsy
+) -> None:
+    fake.add("POST", "/o/register/", status=401, json_body={"error": "invalid_client"})
+
+    with pytest.raises(TripsyAuthenticationError):
+        await async_register_client(
+            session, client_name="HA", redirect_uris=[REDIRECT], host=fake.url
+        )
+
+
+async def test_register_client_does_not_follow_redirects(
+    session: aiohttp.ClientSession, fake: FakeTripsy
+) -> None:
+    fake.add("POST", "/o/register/", status=308, text="", headers={"Location": f"{fake.url}/x"})
+
+    with pytest.raises(TripsyResponseError, match="308"):
+        await async_register_client(
+            session, client_name="HA", redirect_uris=[REDIRECT], host=fake.url
+        )
+
+    assert [r.path for r in fake.requests] == ["/o/register/"]

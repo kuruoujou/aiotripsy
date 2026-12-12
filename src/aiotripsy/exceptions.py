@@ -22,8 +22,30 @@ class TripsyConnectionError(TripsyError):
         self.status = status
 
 
+class TripsyRateLimitError(TripsyConnectionError):
+    """Tripsy is throttling requests (HTTP 429).
+
+    ``retry_after`` is the number of seconds Tripsy asked callers to wait, or
+    None if it didn't say.
+    """
+
+    def __init__(self, message: str, status: int = 429, retry_after: float | None = None) -> None:
+        """Store how long to wait before retrying."""
+        super().__init__(message, status)
+        self.retry_after = retry_after
+
+
 class TripsyAuthenticationError(TripsyError):
-    """The credentials or token were rejected."""
+    """The credentials or token were rejected.
+
+    ``status`` and ``body`` are set when Tripsy answered with an error status.
+    """
+
+    def __init__(self, message: str, status: int | None = None, body: Any = None) -> None:
+        """Store the HTTP status and response body, if there were any."""
+        super().__init__(message)
+        self.status = status
+        self.body = body
 
 
 class TripsyResponseError(TripsyError):

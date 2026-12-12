@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 import aiohttp
 import pytest
 
@@ -9,18 +11,15 @@ from aiotripsy import (
     Document,
     TokenAuth,
     TripsyClient,
+    TripsyConnectionError,
     TripsyResponseError,
     UploadTicket,
     async_upload_to_storage,
 )
+from aiotripsy.const import DEFAULT_TIMEOUT
 
 from .conftest import FakeTripsy
 from .payloads import DOCUMENT
-
-
-@pytest.fixture
-def client(session: aiohttp.ClientSession, fake: FakeTripsy) -> TripsyClient:
-    return TripsyClient(TokenAuth(session, "secret-token", host=fake.url))
 
 
 async def test_more_than_one_child_parent_is_rejected(
@@ -34,7 +33,7 @@ async def test_more_than_one_child_parent_is_rejected(
 
 @pytest.mark.parametrize(
     "targets",
-    [{}, {"trip_id": 42, "hosting_id": 101}],
+    [{}, {"to_trip_id": 42, "to_hosting_id": 101}],
     ids=["no destination", "two destinations"],
 )
 async def test_document_move_needs_exactly_one_destination(
@@ -186,5 +185,106 @@ async def test_storage_upload_refuses_unexpected_methods(
 
     with pytest.raises(TripsyResponseError, match="method"):
         await async_upload_to_storage(session, ticket, b"data")
+
+    assert fake.requests == []
+
+
+async def test_storage_server_error_is_transient(client: TripsyClient, fake: FakeTripsy) -> None:
+    fake.add("POST", "/v1/storage/uploads", json_body=upload_ticket(fake))
+    fake.add("PUT", "/s3/put", query={"sig": "abc"}, status=503, text="SlowDown")
+
+    with pytest.raises(TripsyConnectionError, match="storage upload") as err:
+        await client.async_upload_document(
+            42, b"%PDF-", filename="b.pdf", content_type="application/pdf", title="B"
+        )
+
+    assert err.value.status == 503
+
+
+async def test_ticket_without_upload_token_attaches_without_one(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    ticket = upload_ticket(fake)
+    del ticket["upload_token"]
+    fake.add("POST", "/v1/storage/uploads", json_body=ticket)
+    fake.add("PUT", "/s3/put", query={"sig": "abc"}, text="")
+    fake.add("POST", "/v1/trip/42/documents", status=201, json_body=DOCUMENT)
+
+    await client.async_upload_document(
+        42, b"%PDF-", filename="b.pdf", content_type="application/pdf", title="B"
+    )
+
+    assert "upload_token" not in fake.requests[2].json
+
+
+async def test_upload_uses_its_own_timeout(
+    session: aiohttp.ClientSession, fake: FakeTripsy
+) -> None:
+    fake.add("POST", "/v1/storage/uploads", json_body=upload_ticket(fake))
+    fake.add("PUT", "/s3/put", query={"sig": "abc"}, text="", delay=0.3)
+    fake.add("POST", "/v1/trip/42/documents", status=201, json_body=DOCUMENT)
+    client = TripsyClient(TokenAuth(session, "t", host=fake.url), timeout=0.1)
+
+    await client.async_upload_document(
+        42,
+        b"%PDF-",
+        filename="b.pdf",
+        content_type="application/pdf",
+        title="B",
+        upload_timeout=5,
+    )
+
+    assert len(fake.requests) == 3
+
+
+async def test_storage_upload_defaults_to_a_longer_timeout_than_api_calls() -> None:
+    upload_default = inspect.signature(async_upload_to_storage).parameters["timeout"].default
+    assert upload_default > DEFAULT_TIMEOUT
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://storage.example/key?sig=SIGNATURE",
+        "https:///key?sig=SIGNATURE",
+        "nonsense SIGNATURE",
+        "https://[::1/key?sig=SIGNATURE",
+    ],
+)
+async def test_unusable_upload_url_is_refused_without_leaking_it(
+    session: aiohttp.ClientSession, fake: FakeTripsy, url: str
+) -> None:
+    ticket = UploadTicket(upload_url=url)
+
+    with pytest.raises(TripsyResponseError) as err:
+        await async_upload_to_storage(session, ticket, b"data")
+
+    chain: BaseException | None = err.value
+    while chain is not None:
+        assert "SIGNATURE" not in str(chain)
+        chain = chain.__cause__ or chain.__context__
+    assert fake.requests == []
+
+
+async def test_move_document_names_its_destinations(client: TripsyClient, fake: FakeTripsy) -> None:
+    fake.add("PATCH", "/v1/documents/55", text="")
+
+    await client.async_move_document(55, to_hosting_id=101)
+
+    assert fake.requests[0].json == {"hosting_id": 101}
+
+
+async def test_upload_to_an_item_checks_the_trip_id_before_uploading(
+    client: TripsyClient, fake: FakeTripsy
+) -> None:
+    with pytest.raises(ValueError, match="integer"):
+        await client.async_upload_document(
+            "42",  # type: ignore[arg-type]
+            b"%PDF-",
+            filename="b.pdf",
+            content_type="application/pdf",
+            title="B",
+            hosting_id=101,
+        )
 
     assert fake.requests == []
