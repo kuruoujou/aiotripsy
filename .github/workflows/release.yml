@@ -89,7 +89,7 @@ jobs:
           cd dist
           echo "$DIGESTS" | base64 -d > ../SHA256SUMS
           sha256sum --check --strict ../SHA256SUMS
-          diff <(ls -1 | sort) <(awk '{print $2}' ../SHA256SUMS | sort)
+          diff <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | sort) <(awk '{print $2}' ../SHA256SUMS | sort)
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6.8.0
         with:
           version: "0.13.14"
