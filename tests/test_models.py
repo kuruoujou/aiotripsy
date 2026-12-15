@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 
@@ -318,9 +318,15 @@ def test_crafted_timezone_falls_back_to_utc() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["America/Argentina/Buenos_Aires", "Etc/GMT+5", "America/Port-au-Prince", "EST5EDT"]
+    "name",
+    ["America/Argentina/Buenos_Aires", "Etc/GMT+5", "America/Port-au-Prince", "UTC", "EST5EDT"],
 )
 def test_real_timezone_names_still_localize(name: str) -> None:
+    try:
+        ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        # Some systems leave out legacy names, such as Ubuntu without tzdata-legacy.
+        pytest.skip(f"{name} is not in this system's time zone database")
     activity = Activity.from_dict({"id": 1, "starts_at": "2026-06-03T09:00:00Z", "timezone": name})
 
     assert activity.starts_local is not None
