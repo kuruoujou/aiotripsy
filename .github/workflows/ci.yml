@@ -29,6 +29,7 @@ jobs:
       - name: Use the newest dependencies on the weekly run
         # Pushes test the lockfile's pins. New installs get the newest releases,
         # so the weekly run upgrades everything and checks that still works.
+        # pyproject.toml's exclude-newer keeps out releases under a week old.
         if: github.event_name == 'schedule'
         run: uv lock --upgrade
       - run: uv sync --locked

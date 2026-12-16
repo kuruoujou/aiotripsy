@@ -55,6 +55,10 @@ branch = true
 strict = true
 files = ["src", "tests"]
 
+[tool.uv]
+# Skip releases younger than a week: most malicious ones are pulled by then.
+exclude-newer = "1 week"
+
 [tool.ruff]
 target-version = "py313"
 line-length = 100
