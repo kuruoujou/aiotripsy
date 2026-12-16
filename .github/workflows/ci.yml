@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly, with the newest dependencies: see "Use the newest dependencies".
+    - cron: "0 6 * * 1"
   workflow_call:  # release.yml runs these same checks before building
 
 permissions:
@@ -23,10 +26,22 @@ jobs:
         with:
           version: "0.13.14"
           python-version: ${{ matrix.python-version }}
+      - name: Use the newest dependencies on the weekly run
+        # Pushes test the lockfile's pins. New installs get the newest releases,
+        # so the weekly run upgrades everything and checks that still works.
+        if: github.event_name == 'schedule'
+        run: uv lock --upgrade
       - run: uv sync --locked
-      - run: uv run ruff format --check .
-      - run: uv run ruff check .
-      - run: uv run mypy
+      - name: uv run ruff format --check .
+        # Newer linters add rules; that is not breakage, so skip on the weekly run.
+        if: github.event_name != 'schedule'
+        run: uv run ruff format --check .
+      - name: uv run ruff check .
+        if: github.event_name != 'schedule'
+        run: uv run ruff check .
+      - name: uv run mypy
+        if: github.event_name != 'schedule'
+        run: uv run mypy
       - run: uv run pytest --cov --cov-report=term-missing --cov-fail-under=95
       - name: Build with the pinned build dependencies
         # The release builds this way; catch a stale build-constraints.txt here.
