@@ -410,3 +410,30 @@ def test_assigned_users_parse_to_ids(model: type[Transportation | Hosting | Acti
 def test_assigned_users_must_be_a_list() -> None:
     with pytest.raises(ValueError, match="assigned_users"):
         Transportation.from_dict({"id": 1, "assigned_users": 185})
+
+
+def test_trip_says_whether_a_guest_is_travelling() -> None:
+    trip = Trip.from_dict(
+        {
+            "id": 1,
+            "guests": [
+                {"id": 1, "permissions": {"is_owner": True, "is_travelling": True}},
+                {"id": 2, "permissions": {"is_travelling": False}},
+                {"id": 3, "permissions": {}},
+                {"id": 4, "permissions": {"is_travelling": "yes"}},
+                {"id": 5},
+                "junk",
+                {"id": True, "permissions": {"is_travelling": True}},
+            ],
+        }
+    )
+
+    assert trip.is_travelling(1) is True
+    assert trip.is_travelling(2) is False
+    # Unknown rather than a guess when Tripsy doesn't say, or says something odd.
+    for user_id in (3, 4, 5, 6):
+        assert trip.is_travelling(user_id) is None
+    assert Trip.from_dict({"id": 1}).is_travelling(1) is None
+    # True == 1 in Python, so a guest with "id": true must not pass for user 1.
+    flag = {"id": True, "permissions": {"is_travelling": False}}
+    assert Trip.from_dict({"id": 1, "guests": [flag]}).is_travelling(1) is None

@@ -207,6 +207,23 @@ class Trip(_TripsyModel):
             cleaned["collaborators_count"] = cleaned["collaborators"]
         return cleaned
 
+    def is_travelling(self, user_id: int) -> bool | None:
+        """Return whether a guest, the owner included, is travelling on the trip.
+
+        ``None`` if the user isn't among the guests or Tripsy doesn't say.
+        ``guests`` is read leniently, so one odd entry can't break the trip.
+        """
+        for guest in self.guests:
+            if not isinstance(guest, dict):
+                continue
+            guest_id = guest.get("id")
+            if isinstance(guest_id, bool) or guest_id != user_id:
+                continue
+            permissions = guest.get("permissions")
+            travelling = permissions.get("is_travelling") if isinstance(permissions, dict) else None
+            return travelling if isinstance(travelling, bool) else None
+        return None
+
     @property
     def dates(self) -> tuple[date, date] | None:
         """Return the trip's first and last day, or ``None`` if it is undated."""
