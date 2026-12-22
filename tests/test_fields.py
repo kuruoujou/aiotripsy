@@ -20,19 +20,19 @@ PAIRS = [
     (
         fields.TransportationFields,
         models.Transportation,
-        {"id", "owner", "trip", "created_at", "updated_at"},
+        {"id", "owner", "trip", "assigned_users", "created_at", "updated_at"},
         set(),
     ),
     (
         fields.HostingFields,
         models.Hosting,
-        {"id", "owner", "trip", "created_at", "updated_at"},
+        {"id", "owner", "trip", "assigned_users", "created_at", "updated_at"},
         set(),
     ),
     (
         fields.ActivityFields,
         models.Activity,
-        {"id", "owner", "trip", "created_at", "updated_at"},
+        {"id", "owner", "trip", "assigned_users", "created_at", "updated_at"},
         set(),
     ),
     (fields.ExpenseFields, models.Expense, {"id", "owner", "trip"}, set()),

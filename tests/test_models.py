@@ -396,3 +396,17 @@ def test_local_time_at_the_ends_of_the_calendar_falls_back_to_utc(at: str, zone:
 def test_list_fields_reject_other_types(value: object) -> None:
     with pytest.raises(ValueError, match="hostings"):
         Document.from_dict({"id": 1, "hostings": value})
+
+
+@pytest.mark.parametrize("model", [Transportation, Hosting, Activity])
+def test_assigned_users_parse_to_ids(model: type[Transportation | Hosting | Activity]) -> None:
+    assert model.from_dict({"id": 1}).assigned_users == []
+    assert model.from_dict({"id": 1, "assigned_users": [185, 191]}).assigned_users == [185, 191]
+    # Read leniently, like other lists of users: objects give their ID, junk is dropped.
+    item = model.from_dict({"id": 1, "assigned_users": [{"id": 185, "name": "A"}, True, "x", 191]})
+    assert item.assigned_users == [185, 191]
+
+
+def test_assigned_users_must_be_a_list() -> None:
+    with pytest.raises(ValueError, match="assigned_users"):
+        Transportation.from_dict({"id": 1, "assigned_users": 185})

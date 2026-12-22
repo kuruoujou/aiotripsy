@@ -85,6 +85,8 @@ class _TripsyModel(DataClassDictMixin):
 
     # Fields holding a user. Tripsy sends some as an object and some as a bare ID.
     _user_fields: ClassVar[tuple[str, ...]] = ()
+    # Fields holding a list of user IDs, which may come as objects with an ID.
+    _user_id_lists: ClassVar[tuple[str, ...]] = ()
 
     class Config(BaseConfig):
         serialization_strategy = {  # noqa: RUF012
@@ -106,6 +108,9 @@ class _TripsyModel(DataClassDictMixin):
         for name in cls._user_fields:
             if isinstance(cleaned.get(name), int):  # True becomes {"id": True}, then fails
                 cleaned[name] = {"id": cleaned[name]}
+        for name in cls._user_id_lists:
+            if name in cleaned:
+                cleaned[name] = _ids(cleaned[name])
         return cleaned
 
 
@@ -215,10 +220,13 @@ class Transportation(_TripsyModel):
     """A flight, train, car or other leg (``GET /v2/trip/{id}/transportations``)."""
 
     _user_fields = ("owner",)
+    _user_id_lists = ("assigned_users",)
 
     id: int
     trip: int | None = None
     owner: UserSummary | None = None
+    # The trip's guests it is for, as set in the app; usually empty.
+    assigned_users: list[int] = field(default_factory=list)
     internal_identifier: str | None = None
     hidden: bool = False
     name: str = ""
@@ -285,10 +293,13 @@ class Hosting(_TripsyModel):
     """A stay such as a hotel or rental (``GET /v2/trip/{id}/hostings``)."""
 
     _user_fields = ("owner",)
+    _user_id_lists = ("assigned_users",)
 
     id: int
     trip: int | None = None
     owner: UserSummary | None = None
+    # The trip's guests it is for, as set in the app; usually empty.
+    assigned_users: list[int] = field(default_factory=list)
     internal_identifier: str | None = None
     hidden: bool = False
     name: str = ""
@@ -330,10 +341,13 @@ class Activity(_TripsyModel):
     """A planned activity (``GET /v2/trip/{id}/activities``)."""
 
     _user_fields = ("owner",)
+    _user_id_lists = ("assigned_users",)
 
     id: int
     trip: int | None = None
     owner: UserSummary | None = None
+    # The trip's guests it is for, as set in the app; usually empty.
+    assigned_users: list[int] = field(default_factory=list)
     internal_identifier: str | None = None
     hidden: bool = False
     name: str = ""
